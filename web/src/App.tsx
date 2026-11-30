@@ -6,20 +6,29 @@ import { SessionBoard } from "./components/SessionBoard";
 import { WorkerDrawer } from "./components/WorkerDrawer";
 import { HoverProvider } from "./components/HoverCard";
 import { Resizer, readDrawerWidth } from "./components/Resizer";
+import { common } from "./i18n/common";
+import { useT } from "./lib/i18n";
 
 // Location lives in the hash so a worker can be linked and the page stays a
-// single static file: #/s/<session>  or  #/s/<session>/w/<worker>
-function readHash(): { session: string | null; worker: string | null } {
+// single static file: #/s/<session> or #/s/<session>/w/<worker>
+interface Route {
+  session: string | null;
+  worker: string | null;
+}
+
+function readHash(): Route {
   const m = window.location.hash.match(/^#\/s\/([^/]+)(?:\/w\/([^/]+))?/);
   return { session: m?.[1] ? decodeURIComponent(m[1]) : null, worker: m?.[2] ? decodeURIComponent(m[2]) : null };
 }
 
-function writeHash(session: string | null, worker: string | null) {
+function writeHash(route: Route) {
+  const { session, worker } = route;
   const next = session ? `#/s/${encodeURIComponent(session)}${worker ? `/w/${encodeURIComponent(worker)}` : ""}` : "";
   if (window.location.hash !== next) window.history.pushState(null, "", next || window.location.pathname);
 }
 
 export function App() {
+  const t = useT(common);
   const [route, setRoute] = useState(readHash);
   const [drawerWidth, setDrawerWidth] = useState(readDrawerWidth);
   const onResize = useCallback((fraction: number) => {
@@ -50,8 +59,9 @@ export function App() {
   const sessionError = sessionQuery.error;
 
   const go = useCallback((s: string | null, w: string | null) => {
-    writeHash(s, w);
-    setRoute({ session: s, worker: w });
+    const next = { session: s, worker: w };
+    writeHash(next);
+    setRoute(next);
   }, []);
 
   useEffect(() => {
@@ -79,9 +89,9 @@ export function App() {
         onSelect={(id) => go(id, null)}
       />
       <main className="min-h-0 min-w-0">
-        {overviewError && <p className="t-subhead p-8 text-red">读不到后端：{overviewError.message}。确认 agent-supervisor-web 在运行。</p>}
-        {!overviewError && !session && !sessionError && <p className="t-subhead p-8 text-label-2">{overview ? "选一个 session。" : "读取中…"}</p>}
-        {sessionError && <p className="t-subhead p-8 text-red">读取 session 失败：{sessionError.message}</p>}
+        {overviewError && <p className="t-subhead p-8 text-red">{t("backendDown", { message: overviewError.message })}</p>}
+        {!overviewError && !session && !sessionError && <p className="t-subhead p-8 text-label-2">{overview ? t("pickSession") : t("loading")}</p>}
+        {sessionError && <p className="t-subhead p-8 text-red">{t("sessionError", { message: sessionError.message })}</p>}
         {session && sessionQuery.data && (
           <SessionBoard
             pages={sessionQuery.data.pages}
