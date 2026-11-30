@@ -26,6 +26,9 @@ Fourteen by default; three more are registered only with `AGENT_SUPERVISOR_TOOLS
 | `review` (opt-in) | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` dispatches a read-only, offline verifier; `record` / `resolve` / `get` store the verdict, store how it was closed, read the trail |
 | `get_artifact` (opt-in) | `artifact_id`, `max_chars` | Reads one stored evidence artifact |
 
+- `model`: For the Codex runner, `<provider>/<model>` selects a `model_providers` entry in the worker's Codex config. If `<CODEX_HOME>/catalogs/<provider>.json` exists, the runner passes it as `model_catalog_json` for that provider only.
+- `reasoning_effort`: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The Claude runner sends `low` for `minimal`.
+
 The grouped arguments:
 
 | Group | Fields |
