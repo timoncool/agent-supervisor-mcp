@@ -183,6 +183,7 @@ node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "integration queue"
 | `CODEX_BIN` | `codex` | Codex CLI 路径。Windows 上 `.cmd` shim 自动绕开 |
 | `CLAUDE_BIN` | `claude` | Claude Code 路径，`runner: "claude"` 的 worker 用 |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | 无 | 指向一个 runner 文件，`runner: "<name>"` 时加载。写法见 [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | 未设 | 设为 `1` 后，未指定 runner 文件时可加载 npm 包 `agent-supervisor-runner-<name>` |
 | `GIT_BIN` | `git` | Git 路径 |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | 看板监听地址 |
 | `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | 未设 | `1` 关闭更新检查 |
