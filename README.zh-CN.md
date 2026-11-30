@@ -121,7 +121,7 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 | 收活 | `get_worker` | 读一路：摘要、汇报、状态、事件、goal，要哪块取哪块 |
 | | `get_worker_diff` | 实际改动，按文件和 hunk 分页 |
 | | `ask_worker` | 旁路问它一句，只读，不动它的线程 |
-| 交付 | `land_worker` | 代提交并 cherry-pick 到集成分支，验收没过就拒 |
+| 交付 | `land_worker` | 代提交并 cherry-pick 到集成分支，验收没过或结果过期就拒 |
 | | `verify_push` | 证明合入的提交已经在远端。只验证，不替你 push |
 | | `cleanup` | 看某个 worktree 为什么还在，或立刻清掉。平时是自动清的 |
 | 批次 | `find_works` | 找回一批活，或按关键字搜历史 |

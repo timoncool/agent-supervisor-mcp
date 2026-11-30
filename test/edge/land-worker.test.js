@@ -139,3 +139,43 @@ test("commit_message commits a workspace-write worker's edits as one commit on i
   assert.equal(git(idle.worktree_path, ["status", "--porcelain"]), "", "the worker's worktree is clean afterwards");
   assert.equal(git(idle.worktree_path, ["log", "-1", "--format=%s"]), "step 4: add left.txt", "the commit sits on the worker's branch");
 });
+
+test("stale acceptance blocks landing until rerun on the current base or explicitly ignored", async () => {
+  const acceptanceHome = await tempHome("supervisor-land-stale-");
+  const { dir } = await makeRepo(join(acceptanceHome, "repo"));
+  const acceptance = { commands: 'node -e "process.exit(0)"' };
+  await withMcp({ SUPERVISOR_HOME: acceptanceHome }, async ({ call }) => {
+    const created = await call("create_worker", dispatchArgs("recheck", dir, { acceptance, owned_paths: ["rechecked.txt"] }));
+    const worker = await waitFor(call, created.id, (t) => t.status === "completed" && t.exit_code === 0);
+    assert.equal(worker.acceptance, "passed");
+    await commitIn(worker.worktree_path, "rechecked.txt", "rechecked\n", "rechecked work");
+
+    const bypass = await call("create_worker", dispatchArgs("bypass", dir, { acceptance, owned_paths: ["bypassed.txt"] }));
+    const bypassWorker = await waitFor(call, bypass.id, (t) => t.status === "completed" && t.exit_code === 0);
+    assert.equal(bypassWorker.acceptance, "passed");
+    await commitIn(bypassWorker.worktree_path, "bypassed.txt", "bypassed\n", "bypassed work");
+
+    const advancedHead = await commitIn(dir, "new-base.txt", "unrelated\n", "advance main");
+    const refused = await call("land_worker", { task_id: worker.id });
+    assert.equal(refused.error, "acceptance_stale");
+    assert.equal(refused.behind, 1);
+    assert.equal(refused.ref, "main");
+    assert.match(refused.reason, /rebase_onto: "HEAD"/);
+    assert.equal(git(dir, ["rev-parse", "HEAD"]), advancedHead, "refusal leaves main unchanged");
+
+    const resumed = await call("resume_worker", { task_id: worker.id, prompt: "check the new base", rebase_onto: "HEAD" });
+    assert.ok(!resumed.error, JSON.stringify(resumed).slice(0, 400));
+    assert.equal(resumed.base_commit, advancedHead);
+    const rerun = await waitFor(call, worker.id, (t) => t.run_count === 2 && t.status === "completed" && t.exit_code === 0);
+    assert.equal(rerun.acceptance, "passed");
+    const landed = await call("land_worker", { task_id: worker.id });
+    assert.equal(landed.error, undefined, JSON.stringify(landed).slice(0, 400));
+    assert.equal(git(dir, ["show", "HEAD:rechecked.txt"]), "rechecked");
+
+    const stillStale = await call("land_worker", { task_id: bypassWorker.id });
+    assert.equal(stillStale.error, "acceptance_stale");
+    const ignored = await call("land_worker", { task_id: bypassWorker.id, ignore_acceptance: true });
+    assert.equal(ignored.error, undefined, JSON.stringify(ignored).slice(0, 400));
+    assert.equal(git(dir, ["show", "HEAD:bypassed.txt"]), "bypassed");
+  });
+});
