@@ -110,6 +110,8 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 
 默认 14 个。入参和边界见[参考手册](docs/reference.md#工具)。
 
+同一套工具也能在命令行里跑：`agent-supervisor <tool> [--args '<json>' | --args-file <path>]`。每次调用都是新进程、用最新代码，输出和 MCP 一样的 JSON；退出码 `0` 成功，`1` 工具报错，`2` 工具不存在或参数不对。`agent-supervisor --help` 列出全部工具，`agent-supervisor <tool> --help` 看单个工具。
+
 | 阶段 | 工具 | 干什么 |
 |---|---|---|
 | 派单前 | `preflight_worker` | 用和目标 worker 相同的环境起一个短 probe，或者先把验收命令真跑一遍 |

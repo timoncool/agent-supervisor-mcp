@@ -111,6 +111,8 @@ One block of text passes between the two sessions, pasted into the main-brain se
 
 Fourteen by default. Arguments and edge cases are in the [reference](docs/reference.en.md#tools).
 
+The same tools run from a shell: `agent-supervisor <tool> [--args '<json>' | --args-file <path>]`. Each call is a new process with fresh code and prints the same JSON as MCP; exit code `0` is success, `1` a tool error, `2` an unknown tool or invalid arguments. `agent-supervisor --help` lists the tools, `agent-supervisor <tool> --help` shows one.
+
 | Stage | Tool | What it does |
 |---|---|---|
 | Before dispatch | `preflight_worker` | Starts a short probe in the target worker's environment, or runs the acceptance commands for real first |
