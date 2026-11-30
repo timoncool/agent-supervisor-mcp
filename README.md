@@ -9,7 +9,7 @@
 [![Last Commit](https://img.shields.io/github/last-commit/timoncool/agent-supervisor-mcp?style=flat-square)](https://github.com/timoncool/agent-supervisor-mcp/commits)
 [![Upstream](https://img.shields.io/badge/fork%20of-zriyox%2Fagent--supervisor--mcp-6366f1?style=flat-square)](https://github.com/zriyox/agent-supervisor-mcp)
 
-**[English](README.md)** · **[Русский](README_RU.md)**
+**[English](README.md)** · **[Русский](README.ru.md)** · **[中文 (original)](README.zh-CN.md)**
 
 ![Summary screen of the board](docs/screenshots/summary-en.png)
 
