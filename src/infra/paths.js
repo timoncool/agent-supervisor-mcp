@@ -30,5 +30,7 @@ export const dbPath = join(dataDir, "supervisor.sqlite");
 export const runsDir = join(dataDir, "runs");
 export const artifactsDir = join(dataDir, "artifacts");
 export const stagesDir = join(dataDir, "stages");
-export const worktreesDir = join(supervisorRoot, "worktrees");
+// Override with SUPERVISOR_WORKTREES_DIR: the workers' copies can live on a disk with room while the state stays put.
+// Every process that creates, accepts or cleans a worker must see the same value.
+export const worktreesDir = resolve(process.env.SUPERVISOR_WORKTREES_DIR?.trim() || join(supervisorRoot, "worktrees"));
 export const scratchDir = join(supervisorRoot, "scratch");
