@@ -17,7 +17,7 @@
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | 读一个 worker。`include` 可选 `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`；不给就是一段话摘要，给一项返回那一项，给多项按项分组 |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | worker 实际改了什么。默认文件索引和 hunk 数，按 `file` + `hunk` / `cursor` 分页读 patch |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | 旁路问一句。线程 fork 成只读会话，没网络、没 MCP 工具，worker 本身不动 |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔 |
+| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔。若验收通过后目标分支已超前于验收所用的基点，直接落地会返回 `acceptance_stale`；用 `resume_worker` 带 `rebase_onto: "HEAD"` 重新验收，或用 `ignore_acceptance` 跳过检查 |
 | `verify_push` | `task_id`, `remote`, `branch` | fetch 远端分支并证明合入的提交已可达。只验证，不 push |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`：每个 worktree 的判定和原因；`apply`：立刻清掉选中的 SAFE 项；`history`：清理记录 |
 | `find_works` | `session_id`, `query`, `limit` | 一个 session 的全部 worker，或在标题、目标、prompt、最后消息里找子串 |

@@ -230,7 +230,11 @@ function splitAlreadyLanded(task, target, targetHead, base, commits) {
   if (commits.length === 0) return proof;
   try {
     const workerHead = git(task.worktree_path, ["rev-parse", "HEAD"]).trim();
-    const pending = new Set(lines(git(target, ["rev-list", "--cherry-pick", "--right-only", `${targetHead}...${workerHead}`])));
+    // One patch-id pass gives both sides: ">" the worker's commits not yet on
+    // the target, "<" the target's commits the worker's tree has never seen.
+    const sides = lines(git(target, ["rev-list", "--cherry-pick", "--left-right", `${targetHead}...${workerHead}`], { maxBuffer: PATCH_ID_MAX_BUFFER }));
+    const pending = new Set(sides.filter((line) => line.startsWith(">")).map((line) => line.slice(1)));
+    proof.unseenOnTarget = sides.filter((line) => line.startsWith("<")).length;
     proof.alreadyLanded = commits.filter((sha) => !pending.has(sha));
     proof.pending = commits.filter((sha) => pending.has(sha));
     try {
@@ -271,6 +275,26 @@ function nothingToLand(proof, { branch, target, uncommitted, base }) {
       : "the worker made no commits and left no edits on its branch",
     uncommitted,
     base_commit: base
+  };
+}
+
+// Acceptance ran on the worker's tree. A commit on the target that is not in
+// that tree, and is not one of the worker's own commits landed earlier by
+// patch, is code the pass never saw (proof.unseenOnTarget). Counting those
+// directly covers a direct land, a chain root and a follow-up whose parent
+// landed by cherry-pick alike. Runs after the already-landed split, so a
+// worker whose commits are all on the target is skipped before it is judged.
+// Target commits merged into the worker's branch by hand are not counted
+// here; they bring the target's files into the branch, which ownership
+// refuses unless allow_outside_owned is passed.
+function staleAcceptanceRefusal(task, behind, branch) {
+  if (!task.acceptance?.length || task.acceptance_results?.passed !== true) return null;
+  if (!(behind > 0)) return null;
+  return {
+    error: "acceptance_stale",
+    behind,
+    ref: branch,
+    reason: `acceptance passed on code ${behind} commit(s) behind ${branch}; resume_worker with rebase_onto: "HEAD" to re-run it on current code, or pass ignore_acceptance only when the user said so`
   };
 }
 
@@ -331,6 +355,8 @@ export function landWorker(task, { onto = null, commitMessage = null, ignoreAcce
   if (proof.error) return proof;
   const nothing = nothingToLand(proof, { branch, target, uncommitted, base });
   if (nothing) return nothing;
+  const stale = ignoreAcceptance ? null : staleAcceptanceRefusal(task, proof.unseenOnTarget, branch);
+  if (stale) return stale;
   const conflict = cherryPick(target, proof.pending, { base, uncommitted });
   if (conflict) return conflict;
 

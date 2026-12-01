@@ -122,7 +122,7 @@ Fourteen by default. Arguments and edge cases are in the [reference](docs/refere
 | Collecting | `get_worker` | Reads one worker: summary, report, status, events, goal, whichever parts you ask for |
 | | `get_worker_diff` | The actual changes, paged by file and hunk |
 | | `ask_worker` | Asks the worker a side question. Read-only; its thread is untouched |
-| Delivery | `land_worker` | Commits on the worker's behalf and cherry-picks onto the integration branch; refuses if acceptance failed |
+| Delivery | `land_worker` | Commits on the worker's behalf and cherry-picks onto the integration branch; refuses if acceptance failed or is stale |
 | | `verify_push` | Proves the landed commit is on the remote. It verifies; it never pushes for you |
 | | `cleanup` | Shows why a worktree is still there, or removes it now. Normally cleanup is automatic |
 | Batches | `find_works` | Finds a batch again, or searches history by substring |
