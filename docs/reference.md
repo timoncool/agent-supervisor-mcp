@@ -26,6 +26,9 @@
 | `review`（按需） | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` 起一个只读、断网的 verifier；`record` / `resolve` / `get` 记结论、记收口、查记录 |
 | `get_artifact`（按需） | `artifact_id`, `max_chars` | 读一份留存的证据 |
 
+- `model`：使用 Codex runner 时，`<provider>/<model>` 选择 worker 的 Codex 配置中 `model_providers` 下的对应条目。若 `<CODEX_HOME>/catalogs/<provider>.json` 存在，runner 只在使用该 provider 时将它作为 `model_catalog_json` 传入。
+- `reasoning_effort`：可选 `minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。Claude runner 会将 `minimal` 转为 `low` 传入。
+
 分组参数：
 
 | 组 | 字段 |
