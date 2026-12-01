@@ -10,7 +10,9 @@ agent-supervisor <tool> [--args '<json>' | --args-file <path>]
 
 The CLI uses the same tools and arguments as MCP, starting a new process with fresh code for each call. `--args` supplies JSON directly; `--args-file` reads JSON from a file. With neither, the arguments are an empty object. The tool's response text (JSON) is written unchanged to stdout with a trailing newline.
 
-Exit code `0` means success, `1` means the tool response has `isError`, and `2` means an unknown tool (`unknown_tool`) or invalid arguments (`invalid_arguments`, including JSON parsing or schema validation failures). With no arguments or `--help` alone, the CLI lists tools and descriptions; `agent-supervisor <tool> --help` shows that tool's description and argument keys.
+Exit code `0` means success, `1` means the tool response has `isError`, and `2` means an unknown tool (`unknown_tool`) or invalid arguments (`invalid_arguments`, including JSON parsing or schema validation failures). Those two refusals are written to stderr, so stdout only ever holds a tool's response. With no arguments or `--help` alone, the CLI lists tools and descriptions; `agent-supervisor <tool> --help` shows that tool's description and argument keys.
+
+The first Ctrl+C asks the tool to stop: `wait_workers` returns with `termination_reason: "client_cancelled"`, `ask_worker` stops its side turn and returns it as `stopped`; other tools finish what they started. A second Ctrl+C exits at once with code `130`. SIGTERM asks the same way and exits with `143` if the call has not returned within 7 seconds. A side turn cannot outlive the CLI process, so an `ask_worker` whose `timeout_ms` runs out stops the turn (status `timed_out`) instead of leaving it to be read later as it does over MCP.
 
 ## Tools
 

@@ -10,7 +10,9 @@ agent-supervisor <tool> [--args '<json>' | --args-file <path>]
 
 CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代码的新进程。`--args` 直接传 JSON，`--args-file` 从指定文件读取 JSON；不传时使用空对象。工具响应的文本（JSON）原样写入 stdout，并附加换行。
 
-退出码 `0` 表示成功，`1` 表示工具响应带 `isError`，`2` 表示未知工具（`unknown_tool`）或参数无效（`invalid_arguments`，包括 JSON 解析或参数校验失败）。不带参数或单独使用 `--help` 会列出工具及描述；`agent-supervisor <tool> --help` 显示该工具的描述和参数键。
+退出码 `0` 表示成功，`1` 表示工具响应带 `isError`，`2` 表示未知工具（`unknown_tool`）或参数无效（`invalid_arguments`，包括 JSON 解析或参数校验失败）。这两种拒绝写到 stderr，stdout 只放工具的响应。不带参数或单独使用 `--help` 会列出工具及描述；`agent-supervisor <tool> --help` 显示该工具的描述和参数键。
+
+第一次 Ctrl+C 让工具停下：`wait_workers` 返回 `termination_reason: "client_cancelled"`，`ask_worker` 停掉旁路 turn 并以 `stopped` 返回；其他工具把已经开始的操作做完。第二次 Ctrl+C 立即退出，退出码 `130`。SIGTERM 同样先让工具停下，7 秒内没返回就以 `143` 退出。旁路 turn 活不过 CLI 进程，所以 `ask_worker` 的 `timeout_ms` 用完时会停掉 turn（状态 `timed_out`），不像 MCP 那样留着以后再读。
 
 ## 工具
 
