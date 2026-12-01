@@ -98,7 +98,7 @@ wait 默认预算60秒、默认compact，过长请求也限制为60秒，返回 
 
 带 cursor 的 poll_workers 在状态协调后，对已结束的第1轮lost/no_work/invalid_report原子resume一次（invalid_report只要求重发裸JSON，不重做活）。如果当前 run 已经持久化 `turn.completed`，只是 run host 没落 exit code，supervisor 会从 durable event 恢复为 completed 并保留 report/attention 证据，不再误标 lost。两轮同 fingerprint 的无输出/无命令会升级为 `two_stall` 和 `needs_attention`，不再自动重试；审批、认证、权限和quota等待也不重试，返回recoveries记录。worker最终输出要求JSON result/verification/not_done；解析只做安全修复：字符串字段归一成 string[]，以及唯一缺少的 `]`/`}`，伪造字段仍拒绝。报告只是摘要；invalid_report 保持 `completed` 生命周期和 attention，不否定同 run acceptance 和真实 diff，显式 land 仍可用；旧历史标legacy_text。
 
-context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。这些文件的内容会整份放进 worker 的 prompt，合计不超过 120,000 字符；放不下或读不了的文件只在 prompt 里列出路径，由 worker 自己读。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
+context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。首次运行时，这些文件的内容会整份放进 worker 的 prompt，位于任务之前，合计不超过 120,000 字符；放不下或读不了的文件只在 prompt 里列出路径，由 worker 自己读。普通 resume 不再重复放入；resume 时传了新的 context，新内容会再放一次。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
 
 确需共享写入时声明workspace.external_outputs:[{path,sha256?}]并配置acceptance。目标必须是绝对文件路径、每份≤1 MB；记录本轮前后哈希和有界内容，result/diff标shared_file_already_written_not_cherry_pick，不能通过land合入外部文件。外部目标参与归属冲突与hook；验证脚本的共享副作用由派单者负责。
 
