@@ -171,6 +171,7 @@ A terminal state lands in two steps: `turn.completed` sets `completed`, the proc
 | `CODEX_BIN` | `codex` | Path to the Codex CLI. The Windows `.cmd` shim is bypassed |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code, for workers with `runner: "claude"` |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | none | A runner file to load for `runner: "<name>"`. See [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | unset | `1` allows loading the npm package `agent-supervisor-runner-<name>` when no runner file is specified |
 | `GIT_BIN` | `git` | Path to git |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | Board address |
 | `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | unset | `1` disables the update check |
