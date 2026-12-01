@@ -2,6 +2,7 @@ import "./compose.js";
 import { runSync, SHARED_CONSOLE_ENV, spawnProcess } from "../infra/process.js";
 import { upsertTask } from "../infra/store/tasks.js";
 import { compileWorkerContext } from "./context-compiler.js";
+import { inlineContextFiles } from "../infra/context-files.js";
 import { failedStart, MAX_RUN_HOST_PROMPT_BYTES, RUN_HOST_STARTUP_TIMEOUT_MS } from "./run-state.js";
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,11 +11,7 @@ import { fileURLToPath } from "node:url";
 // streams, exit write and acceptance until all three settle; IPC is only a
 // startup handshake and never the channel carrying worker results.
 export async function startTrackedRun(job) {
-  if (Buffer.byteLength(String(job.prompt ?? ""), "utf8") > MAX_RUN_HOST_PROMPT_BYTES) {
-    const result = failedStart(job.record, `worker prompt is too large for the detached run host IPC channel (maximum ${MAX_RUN_HOST_PROMPT_BYTES} bytes); reduce task text and move materials to context files`);
-    await upsertTask(result.record);
-    return result;
-  }
+  const delivered = job.record.input_context?.delivered_hash ?? null;
   const compiled = await compileWorkerContext(job.record, { attempt: (job.record.run_count ?? 0) + 1 });
   job.record = {
     ...job.record,
@@ -28,7 +25,18 @@ export async function startTrackedRun(job) {
       context_fact_count: compiled.factCount
     }
   };
-  job.prompt = `${compiled.text}\n\n${job.prompt}\n\nRequired input refs (read-only): ${JSON.stringify(compiled.sourceRefs)}\nRequired contracts: ${JSON.stringify(job.record.input_context.contracts ?? [])}`;
+  // Context files go ahead of the task (the report format stays last), and only
+  // when the thread lacks this set: a first run or new files. The run host sets
+  // delivered_hash once the worker spawns, so a failed start is retried in full.
+  const { text: inlined, included } = compiled.contentHash !== delivered ? await inlineContextFiles(compiled.sourceRefs) : { text: "", included: 0 };
+  if (included > 0) job.deliveredHash = compiled.contentHash;
+  job.prompt = `${compiled.text}\n\n${inlined ? `${inlined}\n\n` : ""}${job.prompt}\n\nRequired input refs (read-only): ${JSON.stringify(compiled.sourceRefs)}\nRequired contracts: ${JSON.stringify(job.record.input_context.contracts ?? [])}`;
+  // Checked on the prompt as sent: handoff, inlined files and task together.
+  if (Buffer.byteLength(job.prompt, "utf8") > MAX_RUN_HOST_PROMPT_BYTES) {
+    const result = failedStart(job.record, `worker prompt is too large for the detached run host IPC channel (maximum ${MAX_RUN_HOST_PROMPT_BYTES} bytes); reduce the task text or the context files`);
+    await upsertTask(result.record);
+    return result;
+  }
   const hostLogPath = job.logPath.endsWith(".jsonl")
     ? job.logPath.replace(/\.jsonl$/, ".host.log")
     : `${job.logPath}.host.log`;

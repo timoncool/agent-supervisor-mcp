@@ -27,7 +27,7 @@ Fourteen by default; three more are registered only with `AGENT_SUPERVISOR_TOOLS
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | Reads one worker. `include` takes `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`; none gives a one-paragraph summary, one gives that part, several give an object keyed by part |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | What the worker actually changed. The file index with hunk counts by default; a file's patch paged by `file` + `hunk` / `cursor` |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | A side question. The thread is forked into a read-only session with no network and no MCP tools; the worker is untouched |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | Cherry-picks the worker's commits onto the branch checked out where it was dispatched. `commit_message` first commits its uncommitted edits as one commit |
+| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | Cherry-picks the worker's commits onto the branch checked out where it was dispatched. `commit_message` first commits its uncommitted edits as one commit. Direct landing returns `acceptance_stale` if acceptance passed on an older base than the target; rerun it with `resume_worker` and `rebase_onto: "HEAD"`, or bypass it with `ignore_acceptance` |
 | `verify_push` | `task_id`, `remote`, `branch` | Fetches a remote branch and proves the landed commit is reachable. It verifies; it never pushes |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`: each worktree's verdict and reason; `apply`: remove the selected SAFE items now; `history`: what was removed |
 | `find_works` | `session_id`, `query`, `limit` | Every worker of a session, or a substring search over titles, goals, prompts and last messages |
@@ -35,6 +35,9 @@ Fourteen by default; three more are registered only with `AGENT_SUPERVISOR_TOOLS
 | `facts` (opt-in) | `action`, `task_id`, `fact_id`, `query`, `limit`, `cursor`, `scope`, `watched_paths`, `expires_at`, `reason` | `search` / `get` read verified facts; `promote` turns a candidate into a verified fact; `revoke` withdraws one |
 | `review` (opt-in) | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` dispatches a read-only, offline verifier; `record` / `resolve` / `get` store the verdict, store how it was closed, read the trail |
 | `get_artifact` (opt-in) | `artifact_id`, `max_chars` | Reads one stored evidence artifact |
+
+- `model`: For the Codex runner, `<provider>/<model>` selects a `model_providers` entry in the worker's Codex config. If `<CODEX_HOME>/catalogs/<provider>.json` exists, the runner passes it as `model_catalog_json` for that provider only.
+- `reasoning_effort`: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The Claude runner sends `low` for `minimal`.
 
 The grouped arguments:
 
@@ -104,7 +107,7 @@ The guard relaxes by workspace shape: a `git_worktree` editor with non-empty `ow
 
 After reconciliation, poll_workers atomically resumes a dead first lost/no_work/invalid_report run once and returns recovery receipts (an invalid report only re-asks for the bare JSON; it does not redo the work). If the current run has a durable `turn.completed` and only its run host failed to record the exit code, the task is recovered as completed with report and attention evidence preserved instead of being marked lost. Two consecutive no-output/no-command runs with the same fingerprint become `two_stall` and `needs_attention`, never another blind retry; approval, authentication, permission and quota waits are not retried. Final reports use JSON result/verification/not_done. Parsing safely normalizes a single string field into string[] and one missing closing `]`/`}`; fabricated shapes still fail. The report is a summary: invalid_report preserves the completed lifecycle and attention, does not override the same run's acceptance or reviewed diff, and an explicit landing remains possible. Existing history is labelled legacy_text.
 
-context declares up to 20 absolute file paths with optional sha256, within a combined 6000-character budget with contracts; each file is at most 5 MB. Dispatch pins actual hashes and resume refuses drift unless new context is explicitly supplied. Handoffs are limited to 1800 characters/16 lines with a truncation marker; complete contracts and refs remain separate, and inputs grant no write permission.
+context declares up to 20 absolute file paths with optional sha256, within a combined 6000-character budget with contracts; each file is at most 5 MB. Dispatch pins actual hashes and resume refuses drift unless new context is explicitly supplied. On the first run the files' contents go into the worker prompt in full, ahead of the task, up to 120,000 characters in total; a file that does not fit or cannot be read is named there for the worker to read itself. A plain resume does not repeat them; a resume that supplies new context puts the new contents in. Handoffs are limited to 1800 characters/16 lines with a truncation marker; complete contracts and refs remain separate, and inputs grant no write permission.
 
 Declare workspace.external_outputs:[{path,sha256?}] and acceptance for shared writes. Targets are absolute file paths, at most 1 MB each. Current-run before/after hashes and bounded content appear in result/diff as shared_file_already_written_not_cherry_pick; land cannot integrate external files. Targets participate in ownership conflict checks and hook policy; the dispatcher is responsible for validation script side effects.
 
@@ -181,6 +184,7 @@ A terminal state lands in two steps: `turn.completed` sets `completed`, the proc
 | `CODEX_BIN` | `codex` | Path to the Codex CLI. The Windows `.cmd` shim is bypassed |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code, for workers with `runner: "claude"` |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | none | A runner file to load for `runner: "<name>"`. See [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | unset | `1` allows loading the npm package `agent-supervisor-runner-<name>` when no runner file is specified |
 | `GIT_BIN` | `git` | Path to git |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | Board address |
 | `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | unset | `1` disables the update check |
