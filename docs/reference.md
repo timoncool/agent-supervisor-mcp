@@ -2,9 +2,21 @@
 
 [README](../README.zh-CN.md) 只讲怎么上手。每个工具的入参、守卫和验收的边界、沙箱放开了哪些目录、全部环境变量，都在这里。
 
+## 命令行调用工具
+
+```bash
+agent-supervisor <tool> [--args '<json>' | --args-file <path>]
+```
+
+CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代码的新进程。`--args` 直接传 JSON，`--args-file` 从指定文件读取 JSON；不传时使用空对象。工具响应的文本（JSON）原样写入 stdout，并附加换行。
+
+退出码 `0` 表示成功，`1` 表示工具响应带 `isError`，`2` 表示未知工具（`unknown_tool`）或参数无效（`invalid_arguments`，包括 JSON 解析或参数校验失败）。这两种拒绝写到 stderr，stdout 只放工具的响应。不带参数或单独使用 `--help` 会列出工具及描述；`agent-supervisor <tool> --help` 显示该工具的描述和参数键。
+
+第一次 Ctrl+C 让工具停下：`wait_workers` 返回 `termination_reason: "client_cancelled"`，`ask_worker` 停掉旁路 turn 并以 `stopped` 返回；其他工具把已经开始的操作做完。第二次 Ctrl+C 立即退出，退出码 `130`。SIGTERM 同样先让工具停下，7 秒内没返回就以 `143` 退出。旁路 turn 活不过 CLI 进程，所以 `ask_worker` 的 `timeout_ms` 用完时会停掉 turn（状态 `timed_out`），不像 MCP 那样留着以后再读。
+
 ## 工具
 
-默认 14 个，另有 3 个设 `AGENT_SUPERVISOR_TOOLS=all` 才注册。参数全是 snake_case；多传或拼错的参数会被拒绝，不会被忽略。失败的调用带 MCP 的 `isError` 和一个稳定的 `error` 码。
+默认 15 个，另有 3 个设 `AGENT_SUPERVISOR_TOOLS=all` 才注册。参数全是 snake_case；多传或拼错的参数会被拒绝，不会被忽略。失败的调用带 MCP 的 `isError` 和一个稳定的 `error` 码。
 
 | 工具 | 入参 | 作用 |
 |---|---|---|
@@ -17,14 +29,18 @@
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | 读一个 worker。`include` 可选 `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`；不给就是一段话摘要，给一项返回那一项，给多项按项分组 |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | worker 实际改了什么。默认文件索引和 hunk 数，按 `file` + `hunk` / `cursor` 分页读 patch |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | 旁路问一句。线程 fork 成只读会话，没网络、没 MCP 工具，worker 本身不动 |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔 |
+| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔。若验收通过后目标分支已超前于验收所用的基点，直接落地会返回 `acceptance_stale`；用 `resume_worker` 带 `rebase_onto: "HEAD"` 重新验收，或用 `ignore_acceptance` 跳过检查 |
 | `verify_push` | `task_id`, `remote`, `branch` | fetch 远端分支并证明合入的提交已可达。只验证，不 push |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`：每个 worktree 的判定和原因；`apply`：立刻清掉选中的 SAFE 项；`history`：清理记录 |
 | `find_works` | `session_id`, `query`, `limit` | 一个 session 的全部 worker，或在标题、目标、prompt、最后消息里找子串 |
 | `describe_session` | `session_id`, `title`, `note`, `objective`, `default_acceptance`, `approval_state`, `expected_revision` | 给一批活记标题、目标、默认验收和审批状态 |
+| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | 把主线程的 `review_ok`、`rework`、`escalated`、`manual_fix` 或 `note` 记为带 worker `run` 的 `lead.<kind>` 事件；worker 或其验收还在跑时，`review_ok` 返回 `worker_not_settled`；验收没通过且未用 `acceptance_waived` 提供 10–500 字符的豁免理由时，返回 `acceptance_not_passed` |
 | `facts`（按需） | `action`, `task_id`, `fact_id`, `query`, `limit`, `cursor`, `scope`, `watched_paths`, `expires_at`, `reason` | `search` / `get` 查已验证的事实；`promote` 把候选升为已验证；`revoke` 撤销 |
 | `review`（按需） | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` 起一个只读、断网的 verifier；`record` / `resolve` / `get` 记结论、记收口、查记录 |
 | `get_artifact`（按需） | `artifact_id`, `max_chars` | 读一份留存的证据 |
+
+- `model`：使用 Codex runner 时，`<provider>/<model>` 选择 worker 的 Codex 配置中 `model_providers` 下的对应条目。若 `<CODEX_HOME>/catalogs/<provider>.json` 存在，runner 只在使用该 provider 时将它作为 `model_catalog_json` 传入。
+- `reasoning_effort`：可选 `minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。Claude runner 会将 `minimal` 转为 `low` 传入。
 
 分组参数：
 
@@ -98,7 +114,7 @@ wait 默认预算60秒、默认compact，过长请求也限制为60秒，返回 
 
 带 cursor 的 poll_workers 在状态协调后，对已结束的第1轮lost/no_work/invalid_report原子resume一次（invalid_report只要求重发裸JSON，不重做活）。如果当前 run 已经持久化 `turn.completed`，只是 run host 没落 exit code，supervisor 会从 durable event 恢复为 completed 并保留 report/attention 证据，不再误标 lost。两轮同 fingerprint 的无输出/无命令会升级为 `two_stall` 和 `needs_attention`，不再自动重试；审批、认证、权限和quota等待也不重试，返回recoveries记录。worker最终输出要求JSON result/verification/not_done；解析只做安全修复：字符串字段归一成 string[]，以及唯一缺少的 `]`/`}`，伪造字段仍拒绝。报告只是摘要；invalid_report 保持 `completed` 生命周期和 attention，不否定同 run acceptance 和真实 diff，显式 land 仍可用；旧历史标legacy_text。
 
-context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
+context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。首次运行时，这些文件的内容会整份放进 worker 的 prompt，位于任务之前，合计不超过 120,000 字符；放不下或读不了的文件只在 prompt 里列出路径，由 worker 自己读。普通 resume 不再重复放入；resume 时传了新的 context，新内容会再放一次。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
 
 确需共享写入时声明workspace.external_outputs:[{path,sha256?}]并配置acceptance。目标必须是绝对文件路径、每份≤1 MB；记录本轮前后哈希和有界内容，result/diff标shared_file_already_written_not_cherry_pick，不能通过land合入外部文件。外部目标参与归属冲突与hook；验证脚本的共享副作用由派单者负责。
 
@@ -183,6 +199,7 @@ node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "integration queue"
 | `CODEX_BIN` | `codex` | Codex CLI 路径。Windows 上 `.cmd` shim 自动绕开 |
 | `CLAUDE_BIN` | `claude` | Claude Code 路径，`runner: "claude"` 的 worker 用 |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | 无 | 指向一个 runner 文件，`runner: "<name>"` 时加载。写法见 [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | 未设 | 设为 `1` 后，未指定 runner 文件时可加载 npm 包 `agent-supervisor-runner-<name>` |
 | `GIT_BIN` | `git` | Git 路径 |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | 看板监听地址 |
 | `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | 未设 | `1` 关闭更新检查 |

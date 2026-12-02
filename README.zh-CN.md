@@ -35,7 +35,7 @@ agent-supervisor-mcp 是一个 MCP server。主线程（Claude Code、Codex 或�
 | 改动留在本地没上线 | `land_worker` 合回主分支，`verify_push` 核对远端真有这笔提交 |
 | worktree 越堆越多 | 已合入或没有改动的在轮询时自动清；没合入的留 7 天，删之前先把未提交的改动存进它的分支。分支和证据不删 |
 
-worker 默认跑 `codex exec`，`model` 透传。主线程留在 Claude，worker 挂 DeepSeek 或别的 provider，账单分开算。
+worker 默认跑 `codex exec`，不带前缀的 `model` 透传；`<provider>/<model>`（例如 `deepseek/deepseek-flash`）从该 worker 的 Codex 配置中选择 provider。主线程留在 Claude，worker 挂 DeepSeek 或别的 provider，账单分开算。
 
 worker 也可以是 Claude Code：`create_worker` 带 `runner: "claude"`。它没有系统级沙箱，所以只能在 git worktree 或只读模式下跑，也不支持旁问（`ask_worker`）；其余派单、验收、续跑、合入、清理都一样。想接别的 CLI，看 [docs/runner.md](docs/runner.md)。
 
@@ -108,7 +108,9 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 
 ## 工具
 
-默认 14 个。入参和边界见[参考手册](docs/reference.md#工具)。
+默认 15 个。入参和边界见[参考手册](docs/reference.md#工具)。
+
+同一套工具也能在命令行里跑：`agent-supervisor <tool> [--args '<json>' | --args-file <path>]`。每次调用都是新进程、用最新代码，输出和 MCP 一样的 JSON；退出码 `0` 成功，`1` 工具报错，`2` 工具不存在或参数不对。`agent-supervisor --help` 列出全部工具，`agent-supervisor <tool> --help` 看单个工具。
 
 | 阶段 | 工具 | 干什么 |
 |---|---|---|
@@ -121,11 +123,12 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 | 收活 | `get_worker` | 读一路：摘要、汇报、状态、事件、goal，要哪块取哪块 |
 | | `get_worker_diff` | 实际改动，按文件和 hunk 分页 |
 | | `ask_worker` | 旁路问它一句，只读，不动它的线程 |
-| 交付 | `land_worker` | 代提交并 cherry-pick 到集成分支，验收没过就拒 |
+| 交付 | `land_worker` | 代提交并 cherry-pick 到集成分支，验收没过或结果过期就拒 |
 | | `verify_push` | 证明合入的提交已经在远端。只验证，不替你 push |
 | | `cleanup` | 看某个 worktree 为什么还在，或立刻清掉。平时是自动清的 |
 | 批次 | `find_works` | 找回一批活，或按关键字搜历史 |
 | | `describe_session` | 给一批活记标题、目标、默认验收和审批状态 |
+| 审查 | `note_worker` | 记录主线程对 worker 的决定；记 `review_ok` 要先通过验收，或说明豁免理由 |
 
 另有 3 个默认不注册，设 `AGENT_SUPERVISOR_TOOLS=all` 才出现：`facts`（已验证事实的台账）、`review`（起一个只读 verifier 独立复核）、`get_artifact`（读留存的证据）。日常派活用不到，不注册能省下每个会话的上下文。
 

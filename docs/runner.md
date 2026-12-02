@@ -67,11 +67,11 @@ A runner whose events are in this vocabulary can use the shared reducer for `par
 
 ## Loading a runner that is not built in
 
-By package name: install `agent-supervisor-runner-<name>` where the supervisor can import it, and pass `runner: "<name>"`.
+To load a file, set `AGENT_SUPERVISOR_RUNNER_<NAME>` to its path and pass `runner: "<name>"`. If no file is specified, the supervisor loads the installed npm package `agent-supervisor-runner-<name>` only when `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES=1`; otherwise the call fails with `runner_unknown`.
 
-By file, for one under development: set `AGENT_SUPERVISOR_RUNNER_<NAME>` to its path.
+Package loading is off by default so an installed package cannot run its code just because its runner name was requested.
 
-Either way the module exports the object as `runner` or as its default export, and its `name` must be the name it was asked for by.
+The module exports the object as `runner` or as its default export, and its `name` must be the name it was asked for by.
 
 ## Checking one
 
