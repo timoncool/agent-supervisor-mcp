@@ -104,7 +104,7 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 4. 要改就 `resume_worker`。主线前进时带 `rebase_onto: "HEAD"`。原生 goal 未明确 complete 时，续跑会省略 output schema，避免 `ActiveTurnOutputSchemaMismatch`。
 5. 验收和 diff 都过了，`land_worker` 带 `commit_message`。
 
-每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated`；验收通过后才能记 `review_ok`。
+每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated`；worker 结束且验收通过后才能记 `review_ok`。
 
 接续链：整条链先审各路 acceptance 和 diff，再 `land_worker` 带 `include_followup_parents: true` 和 `commit_messages`，按 root-first 落地；途中失败保留已落地部分，修复后重调。`ignore_acceptance`、`allow_outside_owned` 只对指定的那一路生效，只在用户明说时用。
 

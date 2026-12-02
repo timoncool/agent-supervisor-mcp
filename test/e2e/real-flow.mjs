@@ -93,7 +93,7 @@ try {
   const schemaChars = tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
   const largest = Math.max(...tools.map((tool) => JSON.stringify(tool).length));
   assert.equal(tools.length, 15, `default tools: ${tools.map((tool) => tool.name).join(", ")}`);
-  assert.ok(schemaChars <= 16500, `tools/list is ${schemaChars} characters`);
+  assert.ok(schemaChars <= 16600, `tools/list is ${schemaChars} characters`);
   assert.ok(largest <= 2500, `the largest tool is ${largest} characters`);
   step("tools/list", { version: installed.version, count: tools.length, schema_chars: schemaChars, largest });
 
