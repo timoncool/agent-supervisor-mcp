@@ -19,7 +19,10 @@ export async function startHostInSharedConsole(job, hostLogPath) {
       return failedStart(job.record, `run host cannot launch: path contains a cmd.exe special character (% & ^ | < > "): ${path}`);
     }
   }
+  // run_log is per task, so these paths come back on every resume: a pid left
+  // by an earlier launch would read as this host having died.
   rmSync(ackPath, { force: true });
+  rmSync(pidPath, { force: true });
   writeFileSync(jobPath, JSON.stringify(job));
   const line = `/d /c start "" /b "${process.execPath}" "${entry}" --run-host --job-file "${jobPath}" --ack-file "${ackPath}"`;
   let hostLogFd;
@@ -65,24 +68,17 @@ export async function startHostInSharedConsole(job, hostLogPath) {
   return failedStart(job.record, `run host startup timed out; ${abandonLateHost(jobPath)}; host log: ${hostLogPath}`);
 }
 
+// Never throws: anything that does not prove the host dead (a pid file that
+// cannot be read or is half written, a liveness check that errors) means
+// keep waiting, and the deadline's abandonLateHost cleans up.
 export async function waitForHostAnswer({ ackPath, pidPath, deadline, isAlive = pidAlive, pollMs = 100 }) {
   while (Date.now() < deadline) {
     let hasAnswer = existsSync(ackPath);
     if (!hasAnswer) {
-      let pidText;
-      try {
-        pidText = readFileSync(pidPath, "utf8");
-      } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-      }
-      // The PID file can still be empty while the host is creating it.
-      if (pidText) {
-        const pid = Number(pidText);
-        if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error(`invalid run host pid in ${pidPath}`);
-        if (!isAlive(pid)) {
-          hasAnswer = existsSync(ackPath);
-          if (!hasAnswer) return { dead: pid };
-        }
+      const pid = hostPid(pidPath);
+      if (pid !== null && isDead(isAlive, pid)) {
+        hasAnswer = existsSync(ackPath);
+        if (!hasAnswer) return { dead: pid };
       }
     }
     if (hasAnswer) {
@@ -99,6 +95,25 @@ export async function waitForHostAnswer({ ackPath, pidPath, deadline, isAlive = 
     await delay(Math.min(pollMs, deadline - Date.now()));
   }
   return { timedOut: true };
+}
+
+function hostPid(pidPath) {
+  let text;
+  try {
+    text = readFileSync(pidPath, "utf8");
+  } catch {
+    return null;
+  }
+  const pid = Number(text);
+  return text && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function isDead(isAlive, pid) {
+  try {
+    return !isAlive(pid);
+  } catch {
+    return false;
+  }
 }
 
 function pidAlive(pid) {
@@ -123,13 +138,8 @@ function abandonLateHost(jobPath) {
     if (error.code !== "ENOENT") return `job file could not be withdrawn: ${error.message}`;
   }
   const pidPath = `${jobPath}.pid`;
-  let pid;
-  try {
-    pid = Number(readFileSync(pidPath, "utf8"));
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    return "the host claimed the job but left no pid";
-  }
+  const pid = hostPid(pidPath);
+  if (pid === null) return "the host claimed the job but left no readable pid";
   rmSync(pidPath, { force: true });
   try {
     runSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", timeout: 5000, windowsHide: true });
