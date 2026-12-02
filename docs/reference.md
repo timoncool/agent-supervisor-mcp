@@ -16,7 +16,7 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 
 ## 工具
 
-默认 14 个，另有 3 个设 `AGENT_SUPERVISOR_TOOLS=all` 才注册。参数全是 snake_case；多传或拼错的参数会被拒绝，不会被忽略。失败的调用带 MCP 的 `isError` 和一个稳定的 `error` 码。
+默认 15 个，另有 3 个设 `AGENT_SUPERVISOR_TOOLS=all` 才注册。参数全是 snake_case；多传或拼错的参数会被拒绝，不会被忽略。失败的调用带 MCP 的 `isError` 和一个稳定的 `error` 码。
 
 | 工具 | 入参 | 作用 |
 |---|---|---|
@@ -34,6 +34,7 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`：每个 worktree 的判定和原因；`apply`：立刻清掉选中的 SAFE 项；`history`：清理记录 |
 | `find_works` | `session_id`, `query`, `limit` | 一个 session 的全部 worker，或在标题、目标、prompt、最后消息里找子串 |
 | `describe_session` | `session_id`, `title`, `note`, `objective`, `default_acceptance`, `approval_state`, `expected_revision` | 给一批活记标题、目标、默认验收和审批状态 |
+| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | 把主线程的 `review_ok`、`rework`、`escalated`、`manual_fix` 或 `note` 记为带 worker `run` 的 `lead.<kind>` 事件；worker 或其验收还在跑时，`review_ok` 返回 `worker_not_settled`；验收没通过且未用 `acceptance_waived` 提供 10–500 字符的豁免理由时，返回 `acceptance_not_passed` |
 | `facts`（按需） | `action`, `task_id`, `fact_id`, `query`, `limit`, `cursor`, `scope`, `watched_paths`, `expires_at`, `reason` | `search` / `get` 查已验证的事实；`promote` 把候选升为已验证；`revoke` 撤销 |
 | `review`（按需） | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` 起一个只读、断网的 verifier；`record` / `resolve` / `get` 记结论、记收口、查记录 |
 | `get_artifact`（按需） | `artifact_id`, `max_chars` | 读一份留存的证据 |

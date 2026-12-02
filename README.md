@@ -109,7 +109,7 @@ One block of text passes between the two sessions, pasted into the main-brain se
 
 ## Tools
 
-Fourteen by default. Arguments and edge cases are in the [reference](docs/reference.en.md#tools).
+Fifteen by default. Arguments and edge cases are in the [reference](docs/reference.en.md#tools).
 
 The same tools run from a shell: `agent-supervisor <tool> [--args '<json>' | --args-file <path>]`. Each call is a new process with fresh code and prints the same JSON as MCP; exit code `0` is success, `1` a tool error, `2` an unknown tool or invalid arguments. `agent-supervisor --help` lists the tools, `agent-supervisor <tool> --help` shows one.
 
@@ -129,6 +129,7 @@ The same tools run from a shell: `agent-supervisor <tool> [--args '<json>' | --a
 | | `cleanup` | Shows why a worktree is still there, or removes it now. Normally cleanup is automatic |
 | Batches | `find_works` | Finds a batch again, or searches history by substring |
 | | `describe_session` | Records a batch's title, objective, default acceptance and approval state |
+| Review | `note_worker` | Records the lead's decision about a worker. `review_ok` requires passed acceptance or a waiver reason |
 
 Three more are registered only with `AGENT_SUPERVISOR_TOOLS=all`: `facts` (the ledger of verified facts), `review` (an independent read-only verifier) and `get_artifact` (stored evidence). A normal batch never needs them, and leaving them out saves context in every session.
 

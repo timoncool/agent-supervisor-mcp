@@ -108,7 +108,7 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 
 ## 工具
 
-默认 14 个。入参和边界见[参考手册](docs/reference.md#工具)。
+默认 15 个。入参和边界见[参考手册](docs/reference.md#工具)。
 
 同一套工具也能在命令行里跑：`agent-supervisor <tool> [--args '<json>' | --args-file <path>]`。每次调用都是新进程、用最新代码，输出和 MCP 一样的 JSON；退出码 `0` 成功，`1` 工具报错，`2` 工具不存在或参数不对。`agent-supervisor --help` 列出全部工具，`agent-supervisor <tool> --help` 看单个工具。
 
@@ -128,6 +128,7 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 | | `cleanup` | 看某个 worktree 为什么还在，或立刻清掉。平时是自动清的 |
 | 批次 | `find_works` | 找回一批活，或按关键字搜历史 |
 | | `describe_session` | 给一批活记标题、目标、默认验收和审批状态 |
+| 审查 | `note_worker` | 记录主线程对 worker 的决定；记 `review_ok` 要先通过验收，或说明豁免理由 |
 
 另有 3 个默认不注册，设 `AGENT_SUPERVISOR_TOOLS=all` 才出现：`facts`（已验证事实的台账）、`review`（起一个只读 verifier 独立复核）、`get_artifact`（读留存的证据）。日常派活用不到，不注册能省下每个会话的上下文。
 
