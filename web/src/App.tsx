@@ -1,26 +1,47 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMediaQuery } from "@base-ui-components/react/unstable-use-media-query";
 import { AnimatePresence } from "motion/react";
 import { useOverview, useSession } from "./api";
+import { RailDrawer } from "./components/RailDrawer";
 import { SessionRail } from "./components/SessionRail";
 import { SessionBoard } from "./components/SessionBoard";
 import { WorkerDrawer } from "./components/WorkerDrawer";
 import { HoverProvider } from "./components/HoverCard";
 import { Resizer, readDrawerWidth } from "./components/Resizer";
+import { common } from "./i18n/common";
+import { useT } from "./lib/i18n";
 
 // Location lives in the hash so a worker can be linked and the page stays a
-// single static file: #/s/<session>  or  #/s/<session>/w/<worker>
-function readHash(): { session: string | null; worker: string | null } {
+// single static file: #/s/<session> or #/s/<session>/w/<worker>
+interface Route {
+  session: string | null;
+  worker: string | null;
+}
+
+function readHash(): Route {
   const m = window.location.hash.match(/^#\/s\/([^/]+)(?:\/w\/([^/]+))?/);
   return { session: m?.[1] ? decodeURIComponent(m[1]) : null, worker: m?.[2] ? decodeURIComponent(m[2]) : null };
 }
 
-function writeHash(session: string | null, worker: string | null) {
+function writeHash(route: Route) {
+  const { session, worker } = route;
   const next = session ? `#/s/${encodeURIComponent(session)}${worker ? `/w/${encodeURIComponent(worker)}` : ""}` : "";
   if (window.location.hash !== next) window.history.pushState(null, "", next || window.location.pathname);
 }
 
 export function App() {
+  const t = useT(common);
+  const isDesktop = useMediaQuery("(min-width: 768px)", { noSsr: true });
+  const isWide = useMediaQuery("(min-width: 1120px)", { noSsr: true });
   const [route, setRoute] = useState(readHash);
+  const [railOpen, setRailOpen] = useState(false);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const workerToRefocus = useRef<string | null>(null);
+  const drawerOpen = route.worker !== null;
+  const phoneWorker = !isDesktop && drawerOpen;
+  const overlayWorker = !isWide && drawerOpen;
   const [drawerWidth, setDrawerWidth] = useState(readDrawerWidth);
   const onResize = useCallback((fraction: number) => {
     setDrawerWidth(fraction);
@@ -30,15 +51,25 @@ export function App() {
       // per-viewer convenience only
     }
   }, []);
-  useEffect(() => {
-    const sync = () => setRoute(readHash());
+  const changeRoute = useCallback((next: Route, fromCloseWorker = false) => {
+    const restoreFocus = overlayWorker && next.worker === null &&
+      (fromCloseWorker || drawerRef.current?.contains(document.activeElement));
+    workerToRefocus.current = restoreFocus ? route.worker : null;
+    setRoute(next);
+  }, [overlayWorker, route.worker]);
+
+  useLayoutEffect(() => {
+    const sync = () => {
+      setRailOpen(false);
+      changeRoute(readHash());
+    };
     window.addEventListener("hashchange", sync);
     window.addEventListener("popstate", sync);
     return () => {
       window.removeEventListener("hashchange", sync);
       window.removeEventListener("popstate", sync);
     };
-  }, []);
+  }, [changeRoute]);
 
   const overviewQuery = useOverview();
   const overview = overviewQuery.data?.pages[0];
@@ -49,39 +80,68 @@ export function App() {
   const session = sessionQuery.data?.pages[0];
   const sessionError = sessionQuery.error;
 
-  const go = useCallback((s: string | null, w: string | null) => {
-    writeHash(s, w);
-    setRoute({ session: s, worker: w });
-  }, []);
+  const go = useCallback((s: string | null, w: string | null, fromCloseWorker = false) => {
+    const next = { session: s, worker: w };
+    writeHash(next);
+    changeRoute(next, fromCloseWorker);
+  }, [changeRoute]);
+  const closeWorker = useCallback(() => {
+    go(sessionId, null, true);
+  }, [go, sessionId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && route.worker) go(route.session, null);
+      if (e.key === "Escape" && !railOpen && drawerOpen) closeWorker();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [route, go]);
+  }, [closeWorker, drawerOpen, railOpen]);
 
-  const drawerOpen = route.worker !== null;
+  useLayoutEffect(() => {
+    if (!isDesktop || !railOpen) return;
+    setRailOpen(false);
+    boardRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus();
+  }, [isDesktop, railOpen]);
+
+  useLayoutEffect(() => {
+    const closedWorker = workerToRefocus.current;
+    if (drawerOpen || closedWorker === null) return;
+    workerToRefocus.current = null;
+    const main = mainRef.current;
+    const row = main?.querySelector<HTMLElement>(`[data-worker-id="${CSS.escape(closedWorker)}"]`);
+    (row ?? main)?.focus();
+  }, [drawerOpen]);
+
+  const rail = (
+    <SessionRail
+      pages={overviewQuery.data?.pages}
+      hasMore={Boolean(overviewQuery.hasNextPage)}
+      loadingMore={overviewQuery.isFetchingNextPage}
+      loadMore={() => void overviewQuery.fetchNextPage()}
+      selected={sessionId}
+      onSelect={(id) => {
+        setRailOpen(false);
+        go(id, null);
+      }}
+    />
+  );
 
   return (
     <HoverProvider>
     <div
-      className="grid h-full min-h-0 grid-cols-[280px_minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)_auto_var(--drawer)]"
-      style={{ ["--drawer" as string]: drawerOpen ? `${Math.round(drawerWidth * 10000) / 100}%` : "0px" }}
+      ref={boardRef}
+      className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)_auto_var(--drawer)] md:grid-rows-none"
+      style={{ ["--drawer" as string]: isWide && drawerOpen ? `min(${Math.round(drawerWidth * 10000) / 100}%, calc(100vw - 280px - 360px))` : "0px" }}
     >
-      <SessionRail
-        pages={overviewQuery.data?.pages}
-        hasMore={Boolean(overviewQuery.hasNextPage)}
-        loadingMore={overviewQuery.isFetchingNextPage}
-        loadMore={() => void overviewQuery.fetchNextPage()}
-        selected={sessionId}
-        onSelect={(id) => go(id, null)}
-      />
-      <main className="min-h-0 min-w-0">
-        {overviewError && <p className="t-subhead p-8 text-red">读不到后端：{overviewError.message}。确认 agent-supervisor-web 在运行。</p>}
-        {!overviewError && !session && !sessionError && <p className="t-subhead p-8 text-label-2">{overview ? "选一个 session。" : "读取中…"}</p>}
-        {sessionError && <p className="t-subhead p-8 text-red">读取 session 失败：{sessionError.message}</p>}
+      {isDesktop ? rail : (
+        <RailDrawer open={railOpen} onOpenChange={setRailOpen} inert={phoneWorker}>
+          {rail}
+        </RailDrawer>
+      )}
+      <main ref={mainRef} className="min-h-0 min-w-0 outline-none md:col-start-2 md:row-start-1" tabIndex={-1} inert={overlayWorker}>
+        {overviewError && <p className="t-subhead p-8 text-red">{t("backendDown", { message: overviewError.message })}</p>}
+        {!overviewError && !session && !sessionError && <p className="t-subhead p-8 text-label-2">{overview ? t("pickSession") : t("loading")}</p>}
+        {sessionError && <p className="t-subhead p-8 text-red">{t("sessionError", { message: sessionError.message })}</p>}
         {session && sessionQuery.data && (
           <SessionBoard
             pages={sessionQuery.data.pages}
@@ -93,11 +153,17 @@ export function App() {
           />
         )}
       </main>
-      <div className={drawerOpen ? "hidden h-full min-h-0 md:block" : "hidden"}>{drawerOpen && <Resizer onChange={onResize} />}</div>
-      <div className={`min-h-0 overflow-hidden ${drawerOpen ? "" : "hidden md:block"}`}>
+      {isWide && drawerOpen && (
+        <div className="col-start-3 row-start-1 h-full min-h-0"><Resizer onChange={onResize} /></div>
+      )}
+      <div
+        ref={drawerRef}
+        className={`min-h-0 overflow-hidden ${phoneWorker ? "fixed inset-0 z-40 bg-bg" : overlayWorker ? "relative z-10 col-start-2 row-start-1 bg-bg" : "col-start-4 row-start-1"} ${drawerOpen ? "" : "hidden md:block"}`}
+        inert={!drawerOpen}
+      >
         <AnimatePresence>
           {drawerOpen && route.worker && (
-            <WorkerDrawer key={route.worker} workerId={route.worker} onClose={() => go(sessionId, null)} onOpenWorker={(id) => go(sessionId, id)} />
+            <WorkerDrawer key={route.worker} workerId={route.worker} focusClose={overlayWorker} onClose={closeWorker} onOpenWorker={(id) => go(sessionId, id)} />
           )}
         </AnimatePresence>
       </div>

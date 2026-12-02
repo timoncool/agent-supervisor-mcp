@@ -35,7 +35,7 @@ agent-supervisor-mcp is an MCP server. A main thread (Claude Code, Codex, or any
 | Changes sit on a local branch | `land_worker` merges into the integration branch; `verify_push` proves the commit is on the remote |
 | Worktrees pile up | Landed or unchanged ones are removed during polling. Unlanded work is kept for 7 days, and its uncommitted edits are committed to its branch before the worktree goes. Branches and evidence stay |
 
-A worker is a `codex exec` process by default and `model` is passed straight through. Keep the main thread on Claude, put the workers on DeepSeek or another provider, and the bills stay separate.
+A worker is a `codex exec` process by default and a plain `model` is passed straight through; `<provider>/<model>` (e.g. `deepseek/deepseek-flash`) selects a provider from that worker's Codex config. Keep the main thread on Claude, put the workers on DeepSeek or another provider, and the bills stay separate.
 
 A worker can also be Claude Code: pass `runner: "claude"` to `create_worker`. It has no OS sandbox, so it runs only in a git worktree or read-only, and it has no side chat (`ask_worker`); dispatch, acceptance, resume, landing and cleanup are the same. To add another CLI, see [docs/runner.md](docs/runner.md).
 
@@ -111,6 +111,8 @@ One block of text passes between the two sessions, pasted into the main-brain se
 
 Fifteen by default. Arguments and edge cases are in the [reference](docs/reference.en.md#tools).
 
+The same tools run from a shell: `agent-supervisor <tool> [--args '<json>' | --args-file <path>]`. Each call is a new process with fresh code and prints the same JSON as MCP; exit code `0` is success, `1` a tool error, `2` an unknown tool or invalid arguments. `agent-supervisor --help` lists the tools, `agent-supervisor <tool> --help` shows one.
+
 | Stage | Tool | What it does |
 |---|---|---|
 | Before dispatch | `preflight_worker` | Starts a short probe in the target worker's environment, or runs the acceptance commands for real first |
@@ -122,7 +124,7 @@ Fifteen by default. Arguments and edge cases are in the [reference](docs/referen
 | Collecting | `get_worker` | Reads one worker: summary, report, status, events, goal, whichever parts you ask for |
 | | `get_worker_diff` | The actual changes, paged by file and hunk |
 | | `ask_worker` | Asks the worker a side question. Read-only; its thread is untouched |
-| Delivery | `land_worker` | Commits on the worker's behalf and cherry-picks onto the integration branch; refuses if acceptance failed |
+| Delivery | `land_worker` | Commits on the worker's behalf and cherry-picks onto the integration branch; refuses if acceptance failed or is stale |
 | | `verify_push` | Proves the landed commit is on the remote. It verifies; it never pushes for you |
 | | `cleanup` | Shows why a worktree is still there, or removes it now. Normally cleanup is automatic |
 | Batches | `find_works` | Finds a batch again, or searches history by substring |

@@ -4,8 +4,11 @@ import { workerReportSchemaPath } from "../../domain/worker-report.js";
 import { chunksFor } from "./chat-chunks.js";
 import { applyCodexEvent } from "./event-parser.js";
 import { readNativeGoal, readNativeGoalState } from "./goal-store.js";
-import { codexConfigText, disableMcpServerArgs, supervisorMcpDisableArgs } from "./mcp-config.js";
+import { codexConfigText, configuredModelProviders, disableMcpServerArgs, supervisorMcpDisableArgs } from "./mcp-config.js";
+import { codexHome } from "../../infra/paths.js";
 import { fileURLToPath } from "node:url";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 const quoteCommand = (path) => process.platform === "win32" ? `"${path.replace(/"/g, '""')}"` : `'${path.replace(/'/g, "'\\''")}'`;
 
@@ -19,6 +22,23 @@ const CODEX_NPM_ENTRY = {
     "node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe"
   ]
 };
+
+// "provider/model" selects a model_providers entry of the Codex config, so one
+// stored model string carries the provider through dispatch, resume and side chat.
+// Only a provider the config defines (or the built-in openai) is split off:
+// model ids that contain a slash themselves, such as qwen/qwen3-coder on an
+// OpenRouter-style provider, still reach Codex whole.
+// A catalog replaces Codex's whole model list, so <CODEX_HOME>/catalogs/<provider>.json
+// is passed only for runs on that provider.
+export function modelArgs(model, flag = "--model", { providers = configuredModelProviders(codexConfigText()), home = codexHome } = {}) {
+  if (!model) return [];
+  const split = String(model).match(/^([A-Za-z0-9_-]+)\/(.+)$/);
+  if (!split || (split[1] !== "openai" && !providers.has(split[1]))) return [flag, model];
+  const args = ["-c", `model_provider="${split[1]}"`];
+  const catalog = join(home, "catalogs", `${split[1]}.json`);
+  if (existsSync(catalog)) args.push("-c", `model_catalog_json="${catalog.replace(/\\/g, "/")}"`);
+  return [...args, flag, split[2]];
+}
 
 export class CodexRunnerAdapter {
   constructor({ env = process.env } = {}) {
@@ -112,14 +132,14 @@ export class CodexRunnerAdapter {
   startArgs({ cwd, sandbox, model, reasoningEffort, skipGitRepoCheck }) {
     const args = ["exec", "--json", "--cd", cwd, "--sandbox", sandbox];
     if (skipGitRepoCheck) args.push("--skip-git-repo-check");
-    if (model) args.push("--model", model);
+    args.push(...modelArgs(model, "--model"));
     args.push("-c", `model_reasoning_effort="${reasoningEffort}"`, "-");
     return args;
   }
 
   resumeArgs(task) {
     const args = ["exec", "resume", "--json", "-c", `sandbox_mode="${task.sandbox}"`];
-    if (task.model) args.push("--model", task.model);
+    args.push(...modelArgs(task.model, "--model"));
     args.push("-c", `model_reasoning_effort="${task.reasoning_effort ?? "high"}"`);
     if (task.skip_git_repo_check) args.push("--skip-git-repo-check");
     args.push(task.thread_id, "-");
@@ -130,7 +150,7 @@ export class CodexRunnerAdapter {
     const args = forkThreadId
       ? ["exec", "resume", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"']
       : ["exec", "fork", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="read-only"'];
-    if (model) args.push("-m", model);
+    args.push(...modelArgs(model, "-m"));
     args.push(forkThreadId ?? workerThreadId, "-");
     return args;
   }
