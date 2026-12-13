@@ -5,6 +5,13 @@ import { join } from "node:path";
 import { dispatchArgs, makeRepo, tempHome, waitFor, withMcp, openStore } from "./helpers.js";
 import { commandsEquivalent, normalizeObservedCommand } from "../../src/domain/worker-preflight.js";
 
+test("quoted WindowsApps PowerShell with spaces preserves the exact probe command", () => {
+  const prefix = String.raw`"C:\Program Files\WindowsApps\Codex Runtime\pwsh.exe" -Command `;
+  assert.equal(normalizeObservedCommand(prefix + "'git status --porcelain'"), "git status --porcelain");
+  assert.equal(commandsEquivalent(prefix + "'git status; echo more'", "git status"), false);
+  assert.equal(commandsEquivalent('echo ' + prefix + "'git status'", "git status"), false);
+});
+
 test("preflight matches the shell wrapper Codex emits around a command", () => {
   assert.equal(normalizeObservedCommand("/bin/zsh -lc 'git status --short'"), "git status --short");
   assert.equal(normalizeObservedCommand("/bin/bash -c \"node --version\""), "node --version");
