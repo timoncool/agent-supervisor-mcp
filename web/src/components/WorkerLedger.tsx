@@ -63,9 +63,17 @@ function Row({ worker, active, onSelect, index }: { worker: WorkerRow; active: b
             {worker.model && <CardRow label={tr(board, "model")}><span className="mono">{worker.model}</span></CardRow>}
           </HoverCard>
 
-          <span className={`t-footnote mt-0.5 block truncate ${running ? "mono text-orange" : worker.error ? "text-red" : "text-label-2"}`} title={secondary ?? undefined}>
-            {acceptance && <span className={`${acceptance.cls} mr-1`} title={acceptance.title}>{acceptance.glyph}</span>}
-            {secondary || "—"}
+          <span className={`t-footnote mt-0.5 flex items-center gap-1.5 ${running ? "mono text-orange" : worker.error ? "text-red" : "text-label-2"}`} title={secondary ?? undefined}>
+            {acceptance && <span className={`${acceptance.cls} shrink-0`} title={acceptance.title}>{acceptance.glyph}</span>}
+            {worker.landed_at && (
+              <span className="shrink-0 rounded-sm bg-green/15 px-1 py-px text-[11px] font-medium text-green">{tr(board, "ledger.landed")}</span>
+            )}
+            {worker.model && (
+              <span className="mono shrink-0 rounded-sm bg-fill px-1 py-px text-[11px] text-label-2">
+                {worker.runner && worker.runner !== "codex" ? `${worker.runner}/` : ""}{worker.model}
+              </span>
+            )}
+            <span className="truncate">{secondary || "—"}</span>
           </span>
         </span>
         <span className={`${EXTRA_COLUMN} t-subhead tabular text-right text-label-2`}>{duration(worker.duration_ms)}</span>

@@ -46,7 +46,7 @@ export function buildLaunch({ record, args, prompt, outputSchema, externalBefore
     AGENT_SUPERVISOR_STAGE_CLI: stageCli,
     AGENT_SUPERVISOR_ACCEPTANCE_CLI: acceptanceCli,
     AGENT_SUPERVISOR_RUN: String((record.run_count ?? 0) + 1), AGENT_SUPERVISOR_GUARD_POLICY: JSON.stringify(guardPolicy) });
-  const inlined = inlineContextFiles(record.input_context?.context);
+  const inlined = record.guard_policy?.preflight ? "" : inlineContextFiles(record.input_context?.context);
   const body = inlined ? `${prompt}\n\n${inlined}` : prompt;
   return { guardedArgs, prompt: `${buildGuardPreamble(guardPolicy)}\n\n${body}`, env };
 }

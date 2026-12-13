@@ -48,6 +48,7 @@ export interface WorkerRow {
   goal: string | null;
   goal_status: string | null;
   model: string | null;
+  runner: string | null;
   sandbox: string;
   project_root: string;
   worktree_path: string | null;
@@ -127,6 +128,28 @@ export interface VersionCheck {
   notice: string | null;
 }
 
+export interface QueueTask {
+  id: string;
+  status: string;
+  phase: string | null;
+  runner: string | null;
+  model: string | null;
+  review_model: string | null;
+  worker_id: string | null;
+  depends_on: string[];
+  error: string | null;
+  updated_at: string | null;
+}
+
+export interface QueueOverview {
+  name: string;
+  file: string;
+  updated_at: string;
+  active_count: number;
+  counts: Record<string, number>;
+  tasks: QueueTask[];
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -197,6 +220,16 @@ export function useWorker(id: string | null) {
       const status = query.state.data?.status;
       return status === "running" || status === "queued" ? LIVE_MS : false;
     }
+  });
+}
+
+// Wave queues live outside the store as plain JSON the dispatcher rewrites,
+// so they are polled on their own light tick independent of the session pages.
+export function useQueues() {
+  return useQuery({
+    queryKey: ["queues"],
+    queryFn: () => get<{ queues: QueueOverview[] }>("/api/queues"),
+    refetchInterval: (query) => ((query.state.data?.queues ?? []).some((q) => q.active_count > 0) ? LIVE_MS : IDLE_MS)
   });
 }
 

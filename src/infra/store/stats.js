@@ -44,39 +44,7 @@ function emptyDay(date) {
   };
 }
 
-export function workerStats({ days = 30, now = new Date() } = {}) {
-  const db = openDb();
-  const start = new Date(now.getTime());
-  start.setUTCHours(0, 0, 0, 0);
-  start.setUTCDate(start.getUTCDate() - (days - 1));
-  const since = start.toISOString();
-  const byDay = new Map();
-  const at = (date) => {
-    if (!byDay.has(date)) byDay.set(date, emptyDay(date));
-    return byDay.get(date);
-  };
-  const tasks = db.prepare("SELECT id, model, status, created_at, updated_at, run_count, landed_at, json_extract(guard_policy, '$.preflight') AS preflight FROM tasks WHERE created_at >= ?").all(since);
-  const byModel = {};
-  const modelRow = (model) => {
-    byModel[model] ??= { pricing: pricing(model), tasks: 0, landed: 0, runs: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, credits: 0, usd: 0 };
-    return byModel[model];
-  };
-  for (const task of tasks) {
-    // A preflight probe proves the environment; it is not work. Its tokens
-    // still count below, since they are spent all the same.
-    if (task.preflight) {
-      at(day(task.created_at)).probes += 1;
-      continue;
-    }
-    at(day(task.created_at)).dispatched += 1;
-    if (["failed", "lost", "timed_out"].includes(task.status)) at(day(task.updated_at)).failed += 1;
-    const model = task.model ?? "default";
-    modelRow(model).tasks += 1;
-    byModel[model].runs += Number(task.run_count ?? 0);
-    if (task.landed_at) byModel[model].landed += 1;
-  }
-  // The model comes from the task itself, so turns of a task dispatched
-  // before the window still count against the right rate.
+function countEvents(db, since, at, modelRow) {
   const events = db.prepare(`
     SELECT e.task_id, e.created_at, e.event_type, e.payload, t.model FROM task_events e LEFT JOIN tasks t ON t.id = e.task_id
     WHERE e.created_at >= ? AND (e.event_type IN ('supervisor.acceptance', 'supervisor.landed', 'turn.completed') OR e.event_type LIKE 'lead.%')
@@ -117,15 +85,12 @@ export function workerStats({ days = 30, now = new Date() } = {}) {
       else if (event.event_type === "lead.review_ok") bucket.review_ok += 1;
     }
   }
-  const daily = [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
-  const { date: _date, ...total } = emptyDay();
-  const counters = Object.keys(total);
-  for (const row of daily) {
-    for (const key of counters) total[key] += row[key];
-  }
-  // First-try is judged on a task's first verdict ever, counted when that
-  // verdict falls inside the window. A cancelled or interrupted run is no
-  // verdict on the work.
+}
+
+// First-try is judged on a task's first verdict ever, counted when that
+// verdict falls inside the window. A cancelled or interrupted run is no
+// verdict on the work.
+function firstTryVerdicts(db, since) {
   const firstAcceptance = new Map();
   const verdicts = db.prepare(`
     SELECT task_id, created_at, payload FROM task_events
@@ -135,7 +100,7 @@ export function workerStats({ days = 30, now = new Date() } = {}) {
   `).all(since);
   for (const verdict of verdicts) {
     if (firstAcceptance.has(verdict.task_id)) continue;
-    let payload = {};
+    let payload;
     try {
       payload = JSON.parse(verdict.payload);
     } catch {
@@ -143,7 +108,50 @@ export function workerStats({ days = 30, now = new Date() } = {}) {
     }
     if (payload.passed === true || payload.status === "failed") firstAcceptance.set(verdict.task_id, { passed: payload.passed === true, at: verdict.created_at });
   }
-  const judged = [...firstAcceptance.values()].filter((first) => first.at >= since).map((first) => first.passed);
+  return [...firstAcceptance.values()].filter((first) => first.at >= since).map((first) => first.passed);
+}
+
+export function workerStats({ days = 30, now = new Date() } = {}) {
+  const db = openDb();
+  const start = new Date(now.getTime());
+  start.setUTCHours(0, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() - (days - 1));
+  const since = start.toISOString();
+  const byDay = new Map();
+  const at = (date) => {
+    if (!byDay.has(date)) byDay.set(date, emptyDay(date));
+    return byDay.get(date);
+  };
+  const tasks = db.prepare("SELECT id, model, status, created_at, updated_at, run_count, landed_at, json_extract(guard_policy, '$.preflight') AS preflight FROM tasks WHERE created_at >= ?").all(since);
+  const byModel = {};
+  const modelRow = (model) => {
+    byModel[model] ??= { pricing: pricing(model), tasks: 0, landed: 0, runs: 0, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, credits: 0, usd: 0 };
+    return byModel[model];
+  };
+  for (const task of tasks) {
+    // A preflight probe proves the environment; it is not work. Its tokens
+    // still count below, since they are spent all the same.
+    if (task.preflight) {
+      at(day(task.created_at)).probes += 1;
+      continue;
+    }
+    at(day(task.created_at)).dispatched += 1;
+    if (["failed", "lost", "timed_out"].includes(task.status)) at(day(task.updated_at)).failed += 1;
+    const model = task.model ?? "default";
+    modelRow(model).tasks += 1;
+    byModel[model].runs += Number(task.run_count ?? 0);
+    if (task.landed_at) byModel[model].landed += 1;
+  }
+  // The model comes from the task itself, so turns of a task dispatched
+  // before the window still count against the right rate.
+  countEvents(db, since, at, modelRow);
+  const daily = [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const { date: _date, ...total } = emptyDay();
+  const counters = Object.keys(total);
+  for (const row of daily) {
+    for (const key of counters) total[key] += row[key];
+  }
+  const judged = firstTryVerdicts(db, since);
   return {
     days,
     since,

@@ -105,7 +105,7 @@ export async function removeSafeWorktree(task, fingerprint) {
       const checkpoint = result.checkpoint ? await checkpointUncommitted(task) : null;
       // What is left now is setup links and ignored build output, neither of
       // which is the worker's work; a plain remove would refuse them.
-      await git(task.project_root, ["worktree", "remove", "--force", task.worktree_path]);
+      await git(task.project_root, ["worktree", "remove", "--force", task.worktree_path], { timeout: 120000 });
       try {
         await git(task.project_root, ["worktree", "prune"]);
       } catch {

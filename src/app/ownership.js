@@ -1,5 +1,5 @@
 import "./compose.js";
-import { readActiveTasks } from "../infra/store/tasks.js";
+import { overlapAllowed, readActiveTasks } from "../infra/store/tasks.js";
 import { resolve, sep } from "node:path";
 
 export function normalizeOwnedPaths(ownedPaths, projectRoot) {
@@ -24,7 +24,7 @@ function pathOverlaps(left, right) {
 // Two workers claiming overlapping paths will collide when their branches are
 // merged, so the second dispatch is refused before any worktree is created.
 export async function findOwnershipConflicts(ownedPaths, { excludeTaskId = null } = {}) {
-  if (!ownedPaths || ownedPaths.length === 0) return [];
+  if (!ownedPaths || ownedPaths.length === 0 || overlapAllowed()) return [];
   const activeTasks = await readActiveTasks();
   const conflicts = [];
   for (const task of activeTasks) {

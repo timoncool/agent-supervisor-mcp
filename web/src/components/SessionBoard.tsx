@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import type { SessionDetail } from "../api";
+import { useQueues, type QueueOverview, type QueueTask, type SessionDetail } from "../api";
 import { board } from "../i18n/board";
 import { clock, plain, relative, sessionLabel } from "../lib/format";
 import { tr } from "../lib/i18n";
@@ -25,10 +26,115 @@ function Stat({ label, value, tone = "" }: { label: string; value: number; tone?
   );
 }
 
+const QUEUE_GRID = "grid-cols-[minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(160px,1.2fr)_minmax(140px,1.5fr)]";
+
+// One task line of a wave queue: id, live phase, runner/model, error. The
+// phase is what the dispatcher last wrote into the queue JSON, so a task in
+// acceptance or review still shows as busy instead of looking idle.
+function QueueTaskRow({ task }: { task: QueueTask }) {
+  const phase = task.phase ?? task.status ?? "pending";
+  const live = task.status === "running";
+  const tone = task.status === "landed" || task.status === "done"
+    ? "text-green"
+    : task.status === "failed"
+      ? "text-red"
+      : task.status === "blocked"
+        ? "text-orange"
+        : live
+          ? "text-orange"
+          : "text-label-3";
+  const reviewing = phase.startsWith("reviewing") && task.review_model;
+  return (
+    <li className={`grid ${QUEUE_GRID} min-h-[30px] items-center gap-x-3 py-1`}>
+      <span className="mono t-footnote truncate text-label" title={task.id}>{task.id}</span>
+      <span className="t-footnote inline-flex min-w-0 items-center gap-1.5">
+        {live && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-orange" />}
+        <span className={`mono truncate ${tone}`}>{phase}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5">
+        {(task.runner || task.model) && (
+          <span className="mono t-caption shrink-0 rounded-sm bg-fill px-1 py-px text-label-2">
+            {[task.runner, task.model].filter(Boolean).join(" / ")}
+          </span>
+        )}
+        {reviewing && (
+          <span className="mono t-caption shrink-0 rounded-sm bg-blue/12 px-1 py-px text-blue">{tr(board, "queues.review", { model: task.review_model! })}</span>
+        )}
+      </span>
+      <span
+        className={`t-caption truncate ${task.error ? (task.status === "blocked" ? "text-orange" : "text-red") : "text-label-3"}`}
+        title={task.error ?? undefined}
+      >
+        {task.error ?? ""}
+      </span>
+    </li>
+  );
+}
+
+function QueueSection({ queue }: { queue: QueueOverview }) {
+  const [open, setOpen] = useState(queue.active_count > 0);
+  const c = queue.counts;
+  const running = c.running ?? 0;
+  const landed = (c.landed ?? 0) + (c.done ?? 0);
+  const waiting = c.pending ?? 0;
+  const failed = (c.failed ?? 0) + (c.blocked ?? 0);
+  return (
+    <div className="border-t border-separator-soft first:border-t-0">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-fill/60">
+        <span className="t-headline mono">{queue.name}</span>
+        <span className="t-footnote flex flex-wrap items-center gap-x-2 text-label-2">
+          {running > 0 && <span className="text-orange">{tr(board, "queues.inProgress", { n: running })}</span>}
+          {landed > 0 && <span className="text-green">{tr(board, "queues.landed", { n: landed })}</span>}
+          {waiting > 0 && <span>{tr(board, "queues.waiting", { n: waiting })}</span>}
+          {failed > 0 && <span className="text-red">{tr(board, "queues.failed", { n: failed })}</span>}
+        </span>
+        <span className="t-caption ml-auto shrink-0 text-label-3">{open ? tr(board, "queues.collapse") : tr(board, "queues.expand")}</span>
+      </button>
+      {open && (
+        <ol className="divide-y divide-separator-soft border-t border-separator-soft px-4">
+          {queue.tasks.map((task) => <QueueTaskRow key={task.id} task={task} />)}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+// Queues the wave dispatcher is driving right now (or the freshest finished
+// one): every task's live phase, runner and model in one aligned grid.
+function QueuesPanel() {
+  const { data } = useQueues();
+  const queues = data?.queues ?? [];
+  if (queues.length === 0) return null;
+  const active = queues.filter((queue) => queue.active_count > 0);
+  const shown = active.length > 0 ? active : [queues[0]];
+  return (
+    <section className="inset mb-4 overflow-hidden">
+      <div className="group-header px-4 pt-3 pb-1">{tr(board, "queues.title")}</div>
+      {shown.map((queue) => <QueueSection key={queue.file} queue={queue} />)}
+    </section>
+  );
+}
+
 export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWorker, onSelectWorker }: Props) {
   const session = pages[0]!;
   const live = session.active_count > 0;
   const c = session.counts;
+  // Wave-queue phases make the header counts live: a worker sitting in
+  // acceptance or review is neither running nor done, and the queue's own
+  // pending/landed rows never pass through this session's worker list.
+  const queues = useQueues().data?.queues ?? [];
+  const activeQueues = queues.filter((queue) => queue.active_count > 0);
+  const queueTasks = activeQueues.flatMap((queue) => queue.tasks);
+  const testing = queueTasks.filter((task) => task.phase === "acceptance").length;
+  const reviewing = queueTasks.filter((task) => (task.phase ?? "").startsWith("reviewing") || task.phase === "rework").length;
+  const pending = queueTasks.filter((task) => task.status === "pending").length;
+  const landedIds = new Set(
+    pages.flatMap((page) => page.workers).filter((worker) => worker.landed_at).map((worker) => worker.id)
+  );
+  for (const task of queueTasks) {
+    if (task.status === "landed" || task.status === "done") landedIds.add(task.worker_id ?? `queue:${task.id}`);
+  }
+  const landed = landedIds.size;
   const name = session.title ?? sessionLabel(session.id, session.unsessioned);
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -58,6 +164,10 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
           <Stat label={tr(board, "session.failed")} value={c.failed ?? 0} tone={(c.failed ?? 0) > 0 ? "text-red" : "text-label-3"} />
           <Stat label={tr(board, "session.timedOut")} value={c.timed_out ?? 0} tone={(c.timed_out ?? 0) > 0 ? "text-purple" : "text-label-3"} />
           <Stat label={tr(board, "session.lost")} value={c.lost ?? 0} tone={(c.lost ?? 0) > 0 ? "text-indigo" : "text-label-3"} />
+          <Stat label={tr(board, "session.testing")} value={testing} tone={testing > 0 ? "text-orange" : "text-label-3"} />
+          <Stat label={tr(board, "session.reviewing")} value={reviewing} tone={reviewing > 0 ? "text-blue" : "text-label-3"} />
+          <Stat label={tr(board, "session.landed")} value={landed} tone={landed > 0 ? "text-green" : "text-label-3"} />
+          <Stat label={tr(board, "session.pending")} value={pending} tone={pending > 0 ? "text-label" : "text-label-3"} />
           <div className="col-span-2 w-full @min-[360px]:col-span-3 @min-[760px]:w-40"><StatusBar counts={session.counts} total={session.worker_count} /></div>
         </div>
 
@@ -94,6 +204,7 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 md:px-8">
+        <QueuesPanel />
         <div className="group-header mb-2">{tr(board, "session.workersList")}</div>
         <WorkerLedger pages={pages} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} selected={selectedWorker} onSelect={onSelectWorker} />
       </div>
