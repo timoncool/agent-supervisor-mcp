@@ -1,7 +1,19 @@
 // Opt in only for the known Studio contract. Two Vitest processes must
 // not share a results cache; keep the targeted and full suites in order.
 export function uiGroups(commands) {
-  if (!Array.isArray(commands) || commands.length !== 5 || commands.some(c => typeof c !== "string")) return null;
+  if (!Array.isArray(commands) || commands.some(c => typeof c !== "string")) return null;
+  if (commands.length === 8) {
+    // Keep Cargo serialized on one target and UI serialized on one Vitest
+    // cache. Only the two complete chains may overlap after git diff.
+    const [diff, fmt, test, lint, ...ui] = commands;
+    if (!uiGroups([diff, ...ui])) return null;
+    const id = ui[0].match(/\/([A-H]\d{2})\.test\.ts$/)?.[1].toLowerCase();
+    if (!id || fmt !== "cargo fmt --manifest-path src-tauri/Cargo.toml --check" ||
+        test !== "cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --test pixoo_" + id ||
+        lint !== "cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings") return null;
+    return [[0], [1, 2, 3], [4, 5, 6, 7]];
+  }
+  if (commands.length !== 5) return null;
   const [diff, unit, lint, build, suite] = commands;
   const runner = suite.match(/^((?:[A-Za-z]:[\w./-]+\/node\.exe [A-Za-z]:[\w./-]+\/pnpm\.cjs|pnpm)) test$/)?.[1];
   if (!runner || diff !== "git diff --check" || lint !== runner + " check" || build !== runner + " build") return null;
