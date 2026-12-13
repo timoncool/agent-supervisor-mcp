@@ -204,6 +204,18 @@ export async function getTask(taskId) {
 // Compare and claim under one write lock before rebase or spawning. A claim
 // whose dispatcher died can be replaced; a different run cannot be resumed
 // using an earlier snapshot, even when both dispatchers read it together.
+// Count persisted attempts, not the current review controller's local round.
+// The initial dispatch is not a return. Base changes cannot reset the count.
+export function checkPixooReturns(row) {
+  if (row.session_id !== "pixoo-studio-20261213") return;
+  const returns = Math.max(0, row.run_count - 1);
+  if (returns >= 10) {
+    throw Object.assign(new Error("Pixoo: 10 returns exhausted; Main must take over"), {
+      code: "pixoo_returns_exhausted", returns,
+    });
+  }
+}
+
 export async function claimTaskRun(taskId, expectedRun) {
   await ensureFilesystem();
   const connection = openDb();
@@ -218,6 +230,7 @@ export async function claimTaskRun(taskId, expectedRun) {
         || (claim && isPidAlive(claim.owner_pid));
       let token = null;
       if (!busy) {
+        checkPixooReturns(row);
         checkOwnership(taskId,decodeJson(row.owned_paths,[]));
         token = randomUUID();
         connection.prepare("INSERT INTO run_claims VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET token=excluded.token,owner_pid=excluded.owner_pid")
