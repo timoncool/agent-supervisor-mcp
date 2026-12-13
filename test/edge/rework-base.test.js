@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reworkBase, sharedFormatFailure, waitForReworkBase } from "../../src/app/rework-base.js";
+import { reworkBase, sharedFormatFailure, waitForReworkBase, verifyRefresh } from "../../src/app/rework-base.js";
 
 test("route unchanged shared rustfmt failures to integration, never infer a pass", () => {
   const task = {owned_paths:["src-tauri/tests/own.rs","src-tauri/src"]};
@@ -22,6 +22,19 @@ test("route unchanged shared rustfmt failures to integration, never infer a pass
 const old = "a".repeat(40), head = "b".repeat(40);
 const brief = { cwd: "main", context: { files: [{path:"input", content:"stale"}] } };
 const worker = { base_commit: old, worktree_path: "worker" };
+
+test("a busy queue can advance past three distinct commits but never repeat a refresh", () => {
+  const seen = new Set();
+  let base=old;
+  for (const key of ["b","c","d","e"]) {
+    const next=key.repeat(40);
+    assert.equal(verifyRefresh(seen,base,next,()=>true),next);
+    base=next;
+  }
+  for (const bad of [base,old,head,"HEAD",""])
+    assert.throws(()=>verifyRefresh(seen,base,bad,()=>true),/unsafe/);
+  assert.throws(()=>verifyRefresh(seen,base,"f".repeat(40),()=>false),/unsafe/);
+});
 function probe({ tip = head, dirty = "", ancestor = true, error = false } = {}) {
   return (cwd, [action]) => {
     if (action === "status") return {status: error ? null : 0, stdout: dirty};

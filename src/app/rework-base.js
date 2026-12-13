@@ -1,3 +1,14 @@
+// Deduplicate actual commits rather than spending a fixed retry count on
+// unrelated integrations. The caller must still verify every run receipt.
+export function verifyRefresh(seen, base, target, isAncestor) {
+  const sha = /^[0-9a-f]{40}$/;
+  if (!sha.test(base) || !sha.test(target) || target === base ||
+      seen.has(target) || !isAncestor(base, target)) throw Error("base_refresh_unsafe");
+  seen.add(base);
+  seen.add(target);
+  return target;
+}
+
 // A worker cannot repair formatting in a sibling's unchanged, tracked file.
 // Return a diagnostic only; this never makes a failing check successful.
 export function sharedFormatFailure(brief, worker, git) {
