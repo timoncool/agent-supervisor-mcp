@@ -40,7 +40,7 @@ export function buildGoalPreamble({ objective, tokenBudget = null, resume = fals
     `Call the create_goal tool with objective exactly "${goal}"${budget}.`,
     tokenBudget
       ? "Include that token_budget exactly; a missing or different value is denied."
-      : "Omit the token_budget field entirely; any value, including 0, 1, or null, is denied.",
+      : "Omit token_budget, or pass null if the tool requires the field; any number, including 0 or 1, is denied.",
     "That goal is how your supervisor tracks this work; do not skip it.",
     'When the objective is achieved and no required work remains, call update_goal with status "complete".',
     'If the same blocker repeats for three consecutive turns and you cannot make progress, call update_goal with status "blocked" instead.'

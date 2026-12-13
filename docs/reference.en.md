@@ -79,7 +79,7 @@ Plain-text reports from schema-free resumes remain candidate facts even after ac
 
 Chain landing skips commits proven present on the target and ancestors with no changes; `ignore_acceptance` and `allow_outside_owned` apply only to the named leaf, not to its ancestors.
 
-When dispatch omits `goal.token_budget`, the worker must omit `token_budget` entirely. The runtime guard rejects `0`, `1`, `null` and any invented value. If a budget is supplied explicitly, the worker must use that exact positive integer.
+When dispatch omits `goal.token_budget`, the worker omits `token_budget` or passes `null`, which Codex stores as no budget. The runtime guard rejects `0`, `1` and any other number the worker makes up. If a budget is supplied explicitly, the worker must use that exact positive integer.
 
 Acceptance commands receive `AGENT_SUPERVISOR_TASK_ID`, `AGENT_SUPERVISOR_BASE_COMMIT` and `AGENT_SUPERVISOR_RUN`: the current task, run base and run number, refreshed after rebase/resume.
 
