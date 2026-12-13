@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseReviewFindings} from '../src/app/review-output.js';
+import {parseReviewFindings} from '../../src/app/review-output.js';
 
 test('structured review survives duplicate output, braces in prose, and tool transcripts',()=>{
   const report=JSON.stringify({findings:[{title:'[P1] bad offset',body:'wrong } stride',priority:1,code_location:{absolute_file_path:'a.rs',line_range:{start:8}}}]},null,2);
