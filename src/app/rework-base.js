@@ -1,3 +1,28 @@
+// A worker cannot repair formatting in a sibling's unchanged, tracked file.
+// Return a diagnostic only; this never makes a failing check successful.
+export function sharedFormatFailure(brief, worker, git) {
+  const norm = s => s.replaceAll("\\", "/").replace(/^\/\/\?\//, "").replace(/\/+$/, "");
+  const {base_commit:base,worktree_path:tree} = worker;
+  if (!tree || !/^[a-f0-9]{40}$/.test(base) || !brief.owned_paths?.length) return null;
+  const owned = brief.owned_paths.map(p => norm(p).toLowerCase());
+  if (owned.some(p => !p || /[*?[\]]/.test(p))) return null;
+  const prefix = norm(tree) + "/";
+  for (const c of worker.acceptance?.checks ?? []) {
+    if (c.exit_code !== 1 || !/^cargo fmt\b.* --check$/.test(c.command)) continue;
+    for (const [,raw] of String(c.output_tail).matchAll(/^Diff in (.+\.rs):\d+:\s*$/gm)) {
+      const path = norm(raw);
+      if (!path.startsWith(prefix)) continue;
+      const file = path.slice(prefix.length);
+      if (!/^src-tauri\/(?:[\w-]+\/)*[\w-]+\.rs$/.test(file)) continue;
+      const key = file.toLowerCase();
+      if (owned.some(p => key === p || key.startsWith(p + "/"))) continue;
+      if (git(tree,["ls-files","--error-unmatch","--",file]).status === 0 &&
+          git(tree,["diff","--quiet",base,"--",file]).status === 0) return file;
+    }
+  }
+  return null;
+}
+
 // Combine an already necessary review fix with the base refresh. The normal
 // resume path still performs the rebase, checks and subsequent review.
 export function reworkBase(brief, worker, git) {
