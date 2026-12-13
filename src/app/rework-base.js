@@ -32,13 +32,28 @@ export function reworkBase(brief, worker, git) {
   const sha = /^[a-f0-9]{40}$/;
   if (tip.status !== 0 || !sha.test(head) || !sha.test(base) || !tree)
     throw Error("unsafe_rework_ref");
-  if (head === base) return {};
-  if (git(brief.cwd, ["merge-base","--is-ancestor",base,head]).status !== 0)
+  if (head !== base && git(brief.cwd, ["merge-base","--is-ancestor",base,head]).status !== 0)
     throw Error("unsafe_rework_history");
   for (const cwd of [tree, brief.cwd]) {
     const status = git(cwd, ["status","--porcelain"]);
-    if (status.status !== 0 || status.stdout?.trim() !== "")
+    if (status.status !== 0 || typeof status.stdout !== "string")
       throw Error("unsafe_rework_tree");
+    if (status.stdout.trim() !== "")
+      throw Error(cwd === tree ? "unsafe_rework_tree" : "unsafe_rework_main_busy");
   }
+  if (head === base) return {};
   return {rebase_onto:head, context_files:brief.context.files.map(({path}) => ({path}))};
+}
+
+// Only a transient integration edit is retryable. The caller has not yet
+// requested a writer slot; repeat the entire probe, including HEAD and ancestry.
+export async function waitForReworkBase(brief, worker, git, pause, retries = 90) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return reworkBase(brief, worker, git);
+    } catch (error) {
+      if (error.message !== "unsafe_rework_main_busy" || attempt >= retries) throw error;
+      await pause();
+    }
+  }
 }
