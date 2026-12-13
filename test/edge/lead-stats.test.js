@@ -74,7 +74,7 @@ test("note_worker requires a reason to waive acceptance for review_ok", async ()
   await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
     const created = await call("create_worker", dispatchArgs("unchecked-review", join(home, "workspace")));
     assert.ok(created.id, JSON.stringify(created));
-    await waitFor(call, created.id, (row) => ["completed", "failed"].includes(row.status));
+    await waitFor(call, created.id, (row) => row.status === "completed" && row.exit_code === 0);
 
     const review = { task_id: created.id, kind: "review_ok" };
     const eventQuery = { task_id: created.id, include: ["events"], event_kinds: ["lead.review_ok", "lead.rework"] };
@@ -88,8 +88,8 @@ test("note_worker requires a reason to waive acceptance for review_ok", async ()
     assert.deepEqual(await call("note_worker", { task_id: created.id, kind: "rework", text: "fix edge case" }),
       { recorded: true, task_id: created.id, kind: "rework" });
     assert.deepEqual((await call("get_worker", eventQuery)).events, [
-      { type: "lead.review_ok", text: null, acceptance_waived },
-      { type: "lead.rework", text: "fix edge case" }
+      { type: "lead.review_ok", text: null, run: 1, acceptance_waived },
+      { type: "lead.rework", text: "fix edge case", run: 1 }
     ]);
   });
 });

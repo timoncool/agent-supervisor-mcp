@@ -232,7 +232,9 @@ export const askCodexWorkerOp = {
       fresh: z.boolean().default(false),
       end: z.boolean().default(false)
     }),
-  handler: async ({ task_id, question, timeoutMs, maxChars, fresh, end }) => {
+  // extra.oneShot: the caller's process ends with this call (the CLI), so a
+  // turn cannot be left running for a later read.
+  handler: async ({ task_id, question, timeoutMs, maxChars, fresh, end }, extra) => {
     const task = await getTask(task_id);
     if (!task) return textResult({ error: "task_not_found", task_id });
     const clipAnswer = (state) => {
@@ -247,15 +249,19 @@ export const askCodexWorkerOp = {
       return textResult({ task_id, ...clipAnswer(await latestSideTurn(task_id)) });
     }
     try {
-      const state = clipAnswer(await askWorker({ task, question, timeoutMs, fresh }));
-      const next = state.timed_out
-        ? `The side turn is still running; call ask_worker again with only task_id to read the answer when it lands.`
-        : null;
+      const oneShot = Boolean(extra?.oneShot);
+      const state = clipAnswer(await askWorker({ task, question, timeoutMs, fresh, keepRunning: !oneShot, signal: oneShot ? extra.signal : null }));
+      const later = oneShot
+        ? `No answer within timeout_ms, and a CLI call cannot leave the turn running; ask again with a larger timeout_ms.`
+        : `The side turn is still running; call ask_worker again with only task_id to read the answer when it lands.`;
+      const next = state.timed_out ? later : null;
       return textResult({ task_id, ...state, next_step: next });
     } catch (error) {
       if (error.code === "busy") {
         return textResult({ task_id, error: "busy", reason: error.message, ...clipAnswer(await latestSideTurn(task_id)) });
       }
+      // Stopped by its own caller before the fork started: nothing was asked, nothing failed.
+      if (error.code === "cancelled") return textResult({ task_id, asked: false, reason: error.message });
       return textResult({ task_id, error: error.code ?? "side_turn_failed", reason: error.message });
     }
   }

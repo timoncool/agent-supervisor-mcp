@@ -5,7 +5,7 @@ import { PaperPlaneRight, Stop, ArrowCounterClockwise, CaretRight } from "@phosp
 import { Markdown } from "./Markdown";
 import { clock, tokens } from "../lib/format";
 import { board } from "../i18n/board";
-import { tr } from "../lib/i18n";
+import { tr, useKeptAcrossLangSwitch } from "../lib/i18n";
 
 // A side conversation about one worker, the way Codex's /btw works: the
 // worker's thread is forked, questions go to the fork, the worker is never
@@ -87,7 +87,7 @@ function Tool({ name, input, output }: { name: string; input?: ToolInput; output
       <button type="button" onClick={() => setOpen((v) => !v)} className="flex min-h-[32px] w-full items-center gap-2 px-3 text-left">
         <CaretRight size={11} weight="bold" className={`shrink-0 text-label-3 transition-transform ${open ? "rotate-90" : ""}`} />
         <span className={`t-caption shrink-0 rounded px-1.5 py-0.5 font-medium ${output ? (bad ? "bg-red/12 text-red" : "bg-green/12 text-green") : "bg-fill text-label-2"}`}>
-          {output ? `exit ${output.exit_code ?? "?"}` : tr(board, "chat.runningCmd")}
+          {output ? tr(board, "exitShort", { code: output.exit_code ?? "?" }) : tr(board, "chat.runningCmd")}
         </span>
         <span className="t-footnote mono min-w-0 flex-1 truncate text-label">{label}</span>
       </button>
@@ -144,11 +144,16 @@ function messagesFromTurns(turns: TurnRecord[]): UIMessage[] {
   return out;
 }
 
+// An unsent question survives the remount a language change causes, and only
+// that: any other unmount, closing the drawer included, drops it.
+const drafts = new Map<string, string>();
+
 export function SideChat({ workerId, canAsk, running }: Props) {
   const api = `/api/workers/${encodeURIComponent(workerId)}/chat`;
   const transport = useMemo(() => new DefaultChatTransport({ api }), [api]);
   const { messages, sendMessage, status, stop, error, setMessages, resumeStream, clearError } = useChat({ id: `side-${workerId}`, transport });
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(() => drafts.get(workerId) ?? "");
+  useKeptAcrossLangSwitch(drafts, workerId, draft || undefined);
   const [state, setState] = useState<ChatState | null>(null);
   const [attaching, setAttaching] = useState(false);
   const hydratedFor = useRef<string | null>(null);
@@ -228,6 +233,7 @@ export function SideChat({ workerId, canAsk, running }: Props) {
     stop();
     await fetch(api, { method: "DELETE" });
     setMessages([]);
+    setDraft("");
     clearError();
     await refresh();
   };

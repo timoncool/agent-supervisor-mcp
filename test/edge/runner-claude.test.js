@@ -6,9 +6,28 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ClaudeRunnerAdapter } from "../../src/runners/claude/adapter.js";
 import { dispatchArgs, makeRepo, tempHome, waitFor, withMcp } from "./helpers.js";
 
 const fakeClaude = fileURLToPath(new URL("../fixtures/fake-claude.js", import.meta.url));
+
+test("Claude start arguments map each reasoning effort and omit the flag when unset", () => {
+  const runner = new ClaudeRunnerAdapter();
+  const efforts = [
+    ["minimal", "low"],
+    ["low", "low"],
+    ["medium", "medium"],
+    ["high", "high"],
+    ["xhigh", "xhigh"],
+    ["max", "max"]
+  ];
+  for (const [reasoningEffort, expected] of efforts) {
+    const args = runner.startArgs({ sandbox: "workspace-write", reasoningEffort });
+    const effortIndex = args.indexOf("--effort");
+    assert.deepEqual(args.slice(effortIndex, effortIndex + 2), ["--effort", expected], reasoningEffort);
+  }
+  assert.equal(runner.startArgs({ sandbox: "workspace-write" }).includes("--effort"), false);
+});
 
 test("a claude worker runs, reports, lands nothing outside its paths and resumes in the same session", async () => {
   const home = await tempHome("supervisor-claude-");

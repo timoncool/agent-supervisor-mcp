@@ -13,6 +13,8 @@ const commandLen = Number(process.env.FAKE_CODEX_COMMAND_LEN ?? "0");
 const commandText = commandLen > 0 ? `cat <<'EOF' > file.txt\n${"c".repeat(commandLen)}\nEOF` : "ls -la";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A codex that does not stop on SIGTERM, for the kill that follows it.
+if (process.env.FAKE_CODEX_IGNORE_SIGTERM) process.on("SIGTERM", () => {});
 // Runs listed here answer with bare prose instead of the report JSON, the way a
 // model that ignores --output-schema does. Used to exercise the invalid_report
 // path and its automatic retry end to end.

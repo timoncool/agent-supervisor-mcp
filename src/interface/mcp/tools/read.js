@@ -82,9 +82,9 @@ export const askWorkerTool = defineTool("ask_worker", {
     fresh: z.boolean().default(false),
     end: z.boolean().default(false)
   }
-}, (args) => run(askCodexWorkerOp, {
+}, (args, extra) => run(askCodexWorkerOp, {
   task_id: args.task_id, question: args.question, timeoutMs: args.timeout_ms, maxChars: args.max_chars, fresh: args.fresh, end: args.end
-}));
+}, extra));
 
 export const findWorksTool = defineTool("find_works", {
   title: "Find earlier work",

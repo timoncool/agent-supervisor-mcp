@@ -10,6 +10,10 @@ export const board = defineMessages({
     duration: "Duration",
     exitCode: "Exit code",
     tokensTitle: (p) => `Input ${p.in} (cached ${p.cached}) / output ${p.out}`,
+    tokensShort: (p) => `${p.in} in · ${p.out} out`,
+    tokensLabel: "Tokens",
+    turns: (p) => `${p.n} ${Number(p.n) === 1 ? "turn" : "turns"}`,
+    exitShort: (p) => `exit ${p.code}`,
     model: "Model",
     branch: "Branch",
     ownedPaths: "Owned paths",
@@ -139,7 +143,8 @@ export const board = defineMessages({
     "event.truncated": (p) => `… (${p.n} chars in total)`,
     "resizer.label": "Resize the drawer",
     "resizer.title": "Drag to resize, double-click to reset"
-  },
+  }
+})({
   ru: {
     codexNotices: (p) => `Сообщения Codex: ${p.n}`,
     chars: (p) => `${p.n} симв.`,
@@ -149,6 +154,10 @@ export const board = defineMessages({
     duration: "Длительность",
     exitCode: "Код выхода",
     tokensTitle: (p) => `Вход ${p.in} (из кэша ${p.cached}) / выход ${p.out}`,
+    tokensShort: (p) => `вход ${p.in} · выход ${p.out}`,
+    tokensLabel: "Токены",
+    turns: (p) => `ходов: ${p.n}`,
+    exitShort: (p) => `код ${p.code}`,
     model: "Модель",
     branch: "Ветка",
     ownedPaths: "Свои пути",
@@ -288,6 +297,10 @@ export const board = defineMessages({
     duration: "耗时",
     exitCode: "退出码",
     tokensTitle: (p) => `输入 ${p.in}（缓存命中 ${p.cached}）/ 输出 ${p.out}`,
+    tokensShort: (p) => `输入 ${p.in} · 输出 ${p.out}`,
+    tokensLabel: "Token",
+    turns: (p) => `${p.n} 轮`,
+    exitShort: (p) => `退出码 ${p.code}`,
     model: "模型",
     branch: "分支",
     ownedPaths: "负责的路径",

@@ -18,7 +18,7 @@ jobs:
     # The last release under the old package name comes from another branch and has its own entry.
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.release.tag_name, 'v1.')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # A release is usually created seconds after npm publish, before the
       # registry serves the new version, so wait for it rather than fail.
       - name: Wait until npm serves the version server.json names

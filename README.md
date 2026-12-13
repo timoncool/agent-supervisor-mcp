@@ -163,7 +163,7 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 | `cleanup` | Plans and removes worktrees that are safe to remove |
 | `find_works` | Finds workers of a session or by text |
 | `describe_session` | Records a batch's title, objective and default acceptance |
-| `note_worker` | Records the lead's decision; `review_ok` needs passed acceptance |
+| `note_worker` | Records a lead decision (including escalated and legacy fable); review_ok requires a settled run and passed or explicitly waived acceptance |
 
 ## Configuration
 

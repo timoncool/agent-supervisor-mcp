@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.zriyox/agent-supervisor-mcp",
-  "description": "Parallel Codex CLI or Claude Code workers from any MCP client: one git worktree each, 14 tools.",
+  "description": "Parallel Codex CLI or Claude Code workers from any MCP client: one git worktree each, 15 tools.",
   "repository": {
     "url": "https://github.com/zriyox/agent-supervisor-mcp",
     "source": "github"
   },
   "websiteUrl": "https://agent-supervisor.zriyo.com",
-  "version": "2.0.3",
+  "version": "2.1.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "agent-supervisor-mcp",
-      "version": "2.0.3",
+      "version": "2.1.1",
       "transport": {
         "type": "stdio"
       },

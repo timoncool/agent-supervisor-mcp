@@ -40,7 +40,8 @@ export const common = defineMessages({
     "version.newer": (p) => `A new version ${p.version} is out.`,
     "version.mismatch": "The installed files differ from the published release.",
     "version.restart": "Restart Claude Code / Codex after installing to switch to the new version."
-  },
+  }
+})({
   ru: {
     "status.queued": "В очереди",
     "status.running": "Работает",

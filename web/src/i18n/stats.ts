@@ -62,7 +62,8 @@ export const stats = defineMessages({
     "error.oldServer": "The board server is out of date — restart agent-supervisor-web.",
     "error.refresh": (p) => `Not updating: ${p.message}`,
     retry: "Retry"
-  },
+  }
+})({
   ru: {
     title: "Сводка",
     "days.7": "7 дней",

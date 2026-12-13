@@ -126,7 +126,7 @@ agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
 | | `cleanup` | 看某个 worktree 为什么还在，或立刻清掉。平时是自动清的 |
 | 批次 | `find_works` | 找回一批活，或按关键字搜历史 |
 | | `describe_session` | 给一批活记标题、目标、默认验收和审批状态 |
-| | `note_worker` | 记下主线程对 worker 的决定；验收通过前不能记 `review_ok` |
+| | `note_worker` | 记录决策（支持 escalated 和原有 fable）；review_ok 要求本次运行已结束且验收通过或明确豁免 |
 
 另有 3 个默认不注册，设 `AGENT_SUPERVISOR_TOOLS=all` 才出现：`facts`（已验证事实的台账）、`review`（起一个只读 verifier 独立复核）、`get_artifact`（读留存的证据）。日常派活用不到，不注册能省下每个会话的上下文。
 

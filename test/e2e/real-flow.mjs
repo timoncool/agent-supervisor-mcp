@@ -92,8 +92,8 @@ try {
   const tools = (await client.listTools()).tools;
   const schemaChars = tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
   const largest = Math.max(...tools.map((tool) => JSON.stringify(tool).length));
-  assert.equal(tools.length, 14, `default tools: ${tools.map((tool) => tool.name).join(", ")}`);
-  assert.ok(schemaChars <= 16000, `tools/list is ${schemaChars} characters`);
+  assert.equal(tools.length, 15, `default tools: ${tools.map((tool) => tool.name).join(", ")}`);
+  assert.ok(schemaChars <= 16600, `tools/list is ${schemaChars} characters`);
   assert.ok(largest <= 2500, `the largest tool is ${largest} characters`);
   step("tools/list", { version: installed.version, count: tools.length, schema_chars: schemaChars, largest });
 
@@ -147,13 +147,25 @@ try {
   }
   step("result+diff", { accepted: ids.length });
 
+  // Once the first lands, the second's acceptance ran on code behind main and
+  // land_worker refuses it; the way on is a rebase, which reruns acceptance.
+  let rebased = 0;
   for (const [index, id] of ids.entries()) {
-    const landed = await call("land_worker", { task_id: id, commit_message: `Append ${WORK[index].line} to ${WORK[index].file}` });
+    const land = () => call("land_worker", { task_id: id, commit_message: `Append ${WORK[index].line} to ${WORK[index].file}` });
+    let landed = await land();
+    if (landed.error === "acceptance_stale" && index > 0) {
+      const resumed = await call("resume_worker", { task_id: id, rebase_onto: "HEAD", prompt: "Your branch was rebased onto the updated main. Check that your line is still at the end of the file and finish." });
+      assert.ok(!resumed.error, `resume ${id}: ${JSON.stringify(resumed).slice(0, 600)}`);
+      const again = await settle(id);
+      assert.equal(again.status, "completed", `rebased worker ${id} ended ${again.status}: ${JSON.stringify(again).slice(0, 600)}`);
+      rebased += 1;
+      landed = await land();
+    }
     assert.ok(landed.landed_head || landed.landed || landed.head, `land ${id}: ${JSON.stringify(landed).slice(0, 600)}`);
   }
   for (const work of WORK) assert.equal(await readFile(join(repo, work.file), "utf8"), `${work.seed}\n${work.line}\n`);
   assert.equal(git(["status", "--porcelain"]), "", "integration checkout is dirty after land");
-  step("land", { commits: Number(git(["rev-list", "--count", "HEAD"])) });
+  step("land", { commits: Number(git(["rev-list", "--count", "HEAD"])), rebased });
 
   const plan = await call("cleanup", { action: "plan", task_ids: ids });
   assert.deepEqual((plan.items ?? []).map((item) => item.verdict), ["safe", "safe"], `landed work must be safe: ${JSON.stringify(plan.items).slice(0, 600)}`);

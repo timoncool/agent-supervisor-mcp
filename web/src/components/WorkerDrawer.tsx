@@ -1,11 +1,11 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Tabs } from "@base-ui-components/react/tabs";
 import { motion } from "motion/react";
 import { X } from "@phosphor-icons/react";
 import { ApiError, useEvents, useWorker, type WorkerDetail } from "../api";
 import { board } from "../i18n/board";
 import { clock, duration, relativeToWorktree, tokens } from "../lib/format";
-import { tr } from "../lib/i18n";
+import { tr, useKeptAcrossLangSwitch } from "../lib/i18n";
 import { StatusText } from "./StatusMark";
 import { EventStream } from "./EventStream";
 import { Markdown } from "./Markdown";
@@ -14,6 +14,8 @@ import { PanelFade, Segmented } from "./Segmented";
 
 interface Props {
   workerId: string;
+  // Full screen on a phone with the rest of the page inert: a modal dialog.
+  modal: boolean;
   focusClose: boolean;
   onClose: () => void;
   onOpenWorker: (id: string) => void;
@@ -101,7 +103,7 @@ function Commands({ worker }: { worker: WorkerDetail }) {
         return (
           <li key={i} className="py-2.5">
             <div className="t-caption flex items-center gap-2">
-              <span className={`tabular ${bad ? "text-red" : "text-green"}`}>exit {entry.exit_code ?? "?"}</span>
+              <span className={`tabular ${bad ? "text-red" : "text-green"}`}>{tr(board, "exitShort", { code: entry.exit_code ?? "?" })}</span>
               <span className="ml-auto text-label-3">{clock(entry.completed_at)}</span>
             </div>
             <pre className="t-footnote mono mt-1 whitespace-pre-wrap break-all text-label">{entry.command}</pre>
@@ -123,8 +125,15 @@ const TABS = [
 ] as const;
 type TabValue = (typeof TABS)[number]["value"];
 
-export function WorkerDrawer({ workerId, focusClose, onClose, onOpenWorker }: Props) {
-  const [tab, setTab] = useState<TabValue>("report");
+// Kept outside React only across a language change, which remounts the whole
+// tree: the tab a reader had open stays open in the new language. Closing the
+// drawer forgets it.
+const tabByWorker = new Map<string, TabValue>();
+
+export function WorkerDrawer({ workerId, modal, focusClose, onClose, onOpenWorker }: Props) {
+  const [tab, setTab] = useState<TabValue>(() => tabByWorker.get(workerId) ?? "report");
+  useKeptAcrossLangSwitch(tabByWorker, workerId, tab);
+  const titleId = useId();
   const drawerRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const hasMounted = useRef(false);
@@ -195,8 +204,12 @@ export function WorkerDrawer({ workerId, focusClose, onClose, onOpenWorker }: Pr
       exit={{ x: 32, opacity: 0 }}
       transition={{ duration: 0.24, ease: [0.25, 0.1, 0.25, 1] }}
       className="relative flex h-full min-h-0 flex-col border-separator-soft bg-bg md:border-l"
-      aria-label={tr(board, "drawer.label")}
+      role={modal ? "dialog" : undefined}
+      aria-modal={modal || undefined}
+      aria-labelledby={titleId}
     >
+      {/* Always present, so the name resolves before the worker loads and each drawer names itself. */}
+      <span id={titleId} className="sr-only">{worker?.title ?? tr(board, "drawer.label")}</span>
       <button ref={closeRef} type="button" onClick={onClose} aria-label={tr(board, "close")} className="absolute top-5 right-6 flex h-11 w-11 items-center justify-center rounded-full bg-fill text-label-2 outline-none hover:bg-fill-2 focus-visible:ring-2 focus-visible:ring-blue md:h-7 md:w-7">
         <X size={14} weight="bold" />
       </button>
@@ -237,9 +250,9 @@ export function WorkerDrawer({ workerId, focusClose, onClose, onOpenWorker }: Pr
               <span title={tr(board, "drawer.filesTitle")}>{tr(board, "drawer.files", { n: worker.changed_files.length })}</span>
               <span title={tr(board, "drawer.commandsTitle")}>{tr(board, "drawer.commands", { n: worker.command_count })}</span>
               <span title={tr(board, "tokensTitle", { in: worker.usage.input_tokens, cached: worker.usage.cached_input_tokens, out: worker.usage.output_tokens })}>
-                {tokens(worker.usage.input_tokens)} in · {tokens(worker.usage.output_tokens)} out
+                {tr(board, "tokensShort", { in: tokens(worker.usage.input_tokens), out: tokens(worker.usage.output_tokens) })}
               </span>
-              {worker.exit_code !== null && <span title={tr(board, "exitCode")}>exit {worker.exit_code}</span>}
+              {worker.exit_code !== null && <span title={tr(board, "exitCode")}>{tr(board, "exitShort", { code: worker.exit_code })}</span>}
               {worker.run_count > 1 && <span>{tr(board, "drawer.runN", { n: worker.run_count })}</span>}
             </div>
           </header>
@@ -273,8 +286,8 @@ export function WorkerDrawer({ workerId, focusClose, onClose, onOpenWorker }: Pr
                   </Group>
                   <Group title={tr(board, "drawer.groupModel")}>
                     <KV label={tr(board, "model")} mono>{worker.model ?? tr(board, "drawer.defaultModel")}</KV>
-                    <KV label="tokens" mono title={`${tr(board, "tokensTitle", { in: worker.usage.input_tokens, cached: worker.usage.cached_input_tokens, out: worker.usage.output_tokens })} / ${worker.usage.turns} turn`}>
-                      {tokens(worker.usage.input_tokens)} in · {tokens(worker.usage.output_tokens)} out
+                    <KV label={tr(board, "tokensLabel")} mono title={`${tr(board, "tokensTitle", { in: worker.usage.input_tokens, cached: worker.usage.cached_input_tokens, out: worker.usage.output_tokens })} / ${tr(board, "turns", { n: worker.usage.turns })}`}>
+                      {tr(board, "tokensShort", { in: tokens(worker.usage.input_tokens), out: tokens(worker.usage.output_tokens) })}
                     </KV>
                     <KV label={tr(board, "drawer.sandbox")} mono>{worker.sandbox}</KV>
                     <KV label="thread" mono title={worker.thread_id ?? ""}>{worker.thread_id ?? "—"}</KV>

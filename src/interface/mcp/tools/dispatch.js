@@ -37,7 +37,7 @@ export const preflightWorkerTool = defineTool("preflight_worker", {
 
 export const createWorkerTool = defineTool("create_worker", {
   title: "Dispatch a worker",
-  description: "Start a worker on one verifiable piece of work in its own git worktree and branch. It never commits or pushes. task is the whole brief: background, spec, write set, verify command, output format. followup_of continues a finished worker from its branch with its settings. runner: codex (default) or claude.",
+  description: "Start a worker on one verifiable piece of work in its own worktree and branch. It never commits or pushes. task is the whole brief: background, spec, write set, verify command, output format. followup_of continues a finished worker from its branch and settings. runner: codex (default) or claude.",
   inputSchema: {
     task: z.string(),
     cwd: z.string().optional().describe("Repository. Required unless followup_of"),
