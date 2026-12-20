@@ -5,6 +5,10 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 
 # agent-supervisor
 
+Use the same optional worker_profile in preflight_worker and create_worker. Probes keep hashes and constraints, not inline file bodies. Prepare independent briefs ahead of time. Review the oldest completed result first: match the run, check actual test results, inspect test changes and the full diff, then integrate and verify. A completed run is not a landed change. Reconcile IDs before restarting a queue; do not duplicate active workers.
+
+Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` permits ten returns per task in session demo, excluding the initial run. Omitted sessions are unaffected. On session_returns_exhausted inspect the current result instead of looping.
+
 主线程负责拆包、定写集、准备环境、验收和合入。worker 只在自己的 worktree 里完成一个功能包，不负责编排，也不负责交付到远端。
 
 ## 什么时候用
@@ -71,7 +75,7 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 | `sandbox.mode` | 默认 `workspace-write`。这个沙箱不能 commit，是正常边界；不要为了提交改用 `danger-full-access` |
 | `sandbox.allowed_commands` | 会执行、会写入或有副作用的验证命令。只读命令有白名单；末尾 `*` 表示前缀匹配 |
 | `sandbox.forbid` | 明确禁止的命令片段，优先于 allowed_commands 和 acceptance |
-| `acceptance.commands` | worker 退出后由 supervisor 在 worktree 里执行，全部退出 0 才算过。worker 自查统一跑 `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，不要手抄命令 |
+| `acceptance.commands` | worker 退出后由 supervisor 在 worktree 里执行，全部退出 0 才算过。自查：PowerShell `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，POSIX `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列由宿主在退出后执行 |
 | `depends_on` | 上游 task id。上游必须已结算、验收通过并 land，且本路 base 包含它 |
 | `followup_of` | 接着一路已结束的 worker 干：从它的分支切新 worktree，没给的参数沿用它的 |
 | `runner` | 用哪个 CLI 当 worker：`codex`（默认）或 `claude`。`claude` 没有系统沙箱：只能 `git_worktree` 或 `read_only_in_place`，shell 只放行只读命令和 `sandbox.allowed_commands` 里声明的命令，不支持 `ask_worker`。preflight 和正式派单要用同一个 runner |
@@ -104,7 +108,7 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 4. 要改就 `resume_worker`。主线前进时带 `rebase_onto: "HEAD"`。原生 goal 未明确 complete 时，续跑会省略 output schema，避免 `ActiveTurnOutputSchemaMismatch`。
 5. 验收和 diff 都过了，`land_worker` 带 `commit_message`。
 
-每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated` / `fable`；worker 结束且验收通过后才能记 `review_ok`。
+每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated` / `fable` / `manual_fix` / `note`；worker 结束且验收通过后才能记 `review_ok`。
 
 接续链：整条链先审各路 acceptance 和 diff，再 `land_worker` 带 `include_followup_parents: true` 和 `commit_messages`，按 root-first 落地；途中失败保留已落地部分，修复后重调。`ignore_acceptance`、`allow_outside_owned` 只对指定的那一路生效，只在用户明说时用。
 

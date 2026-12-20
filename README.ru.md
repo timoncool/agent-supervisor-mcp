@@ -15,6 +15,8 @@
 
 </div>
 
+[Очереди, профили моделей и приёмка](examples/rolling-queue/README.md) · Панель разделяет завершение работы, тесты, ревью и вливание. Проба проверяет хеши файлов, не отправляя исходники модели второй раз.
+
 agent-supervisor-mcp отдаёт задачи по коду из Claude Code (или любого MCP-клиента) работникам Codex CLI: ведущая модель планирует и проверяет, а код пишут работники по вашей подписке ChatGPT. Этот форк [zriyox/agent-supervisor-mcp](https://github.com/zriyox/agent-supervisor-mcp) русифицирован и сделан для ежедневной работы на Windows: без консольных окон, с доской на русском, английском и китайском, «Сводкой» по работе и расходам, CLI и более строгой приёмкой.
 
 ## Чем отличается от оригинала
@@ -103,7 +105,7 @@ Claude Desktop, Cursor и другие MCP-клиенты — тот же сер
 Попросите Claude Code: *«разбей на задачи и раздай Codex-работникам»*. Установленный скилл описывает ему цикл:
 
 1. `create_worker` — задача, файлы, которые работнику можно менять (`owned_paths`), команды приёмки, модель и усилие
-2. `wait_workers` / `poll_workers` — ожидание пачки; после каждого работника сервер сам гоняет приёмку
+2. `wait_workers` / `poll_workers` — ожидание пачки; после каждого работника сервер сам гоняет приёмку. В PowerShell для самопроверки — `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"` (нужен результат JSON). Общую очередь студий heavy.ps1 на Windows запускает только сервер после выхода работника.
 3. `get_worker` и `get_worker_diff` — реально выполненные команды с кодами выхода, затем дифф
 4. `land_worker` — влить принятую работу в вашу ветку, или `resume_worker` — вернуть работнику с замечаниями
 
@@ -267,3 +269,10 @@ rm -rf ~/.claude/skills/agent-supervisor ~/.agents/skills/agent-supervisor ~/.co
 ## Лицензия
 
 [MIT](LICENSE) — © zriyo; изменения форка © Nerual Dreming, на тех же условиях.
+
+
+### Codex System
+
+При наличии SUPERVISOR_HOME/model-policy.json preflight_worker и create_worker поддерживают worker_profile: standard, complex, mechanical, economy. Явные model и reasoning_effort приоритетны. Неизвестный формат ревью не считается успешным.
+
+Необязательный SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` даёт каждой задаче сессии demo десять возвратов сверх первого запуска. Остальные сессии не затронуты. При session_returns_exhausted ведущий разбирает результат вместо повтора.

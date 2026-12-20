@@ -15,6 +15,8 @@
 
 </div>
 
+[Rolling queues and model profiles](examples/rolling-queue/README.md) · The board separates worker completion, tests, review and landing. Environment probes check and pin file hashes without copying source bodies into a second prompt.
+
 agent-supervisor-mcp hands coding tasks from Claude Code (or any MCP client) to Codex CLI workers — the lead model plans and reviews, the workers write the code on your ChatGPT subscription. This fork of [zriyox/agent-supervisor-mcp](https://github.com/zriyox/agent-supervisor-mcp) is localized into Russian and built for daily use on Windows: no console windows, a board in English, Russian and Chinese with a Summary of work and cost, a CLI, and stricter acceptance.
 
 ## What's different from the original
@@ -103,7 +105,7 @@ Claude Desktop, Cursor and other MCP clients — the same server in their config
 Ask Claude Code to delegate: *"split this into tasks and give them to Codex workers"*. The installed skill tells it the loop:
 
 1. `create_worker` — the task, the files the worker may change (`owned_paths`), acceptance commands, model and effort
-2. `wait_workers` / `poll_workers` — wait for the batch; the server runs acceptance after each worker exits
+2. `wait_workers` / `poll_workers` — wait for the batch; the server runs acceptance after each worker exits. PowerShell self-check: `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"` (verify JSON). Windows studio heavy.ps1 contracts run only on the host after exit.
 3. `get_worker` and `get_worker_diff` — the real commands with exit codes, then the diff
 4. `land_worker` — land the accepted work on your branch, or `resume_worker` to send it back with the review
 
@@ -267,3 +269,10 @@ I build open-source software and do AI research. Most of what I create is free a
 ## License
 
 [MIT](LICENSE) — © zriyo; changes in this fork © Nerual Dreming, under the same license.
+
+
+### Codex System
+
+With SUPERVISOR_HOME/model-policy.json, preflight_worker and create_worker accept worker_profile: standard, complex, mechanical or economy. Explicit model and reasoning_effort win. Unknown review output fails closed.
+
+Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` permits ten returns per task in session demo, excluding the initial run. Omitted sessions are unaffected. On session_returns_exhausted inspect the current result instead of looping.

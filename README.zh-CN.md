@@ -2,6 +2,8 @@
 
 [English](README.md) | [Русский](README.ru.md) | 中文
 
+[滚动队列与模型配置](examples/rolling-queue/README.md) · 看板区分执行完成、测试、评审和合入。环境探测只校验并固定文件哈希，不重复发送源码正文。
+
 [![npm version](https://img.shields.io/npm/v/agent-supervisor-mcp.svg)](https://www.npmjs.com/package/agent-supervisor-mcp)
 [![npm downloads](https://img.shields.io/npm/dm/agent-supervisor-mcp.svg)](https://www.npmjs.com/package/agent-supervisor-mcp)
 [![license](https://img.shields.io/npm/l/agent-supervisor-mcp.svg)](LICENSE)
@@ -31,7 +33,7 @@ agent-supervisor-mcp 是一个 MCP server。主线程（Claude Code、Codex 或�
 | worker 的输出塞爆主线程 | 事件写 JSONL，主线程只读压缩过的概览（全部 worker 不超过 7000 字节） |
 | 重启或换会话后接不上 | 每个 work 一行 SQLite，带 `thread_id`；`resume_worker` 接回同一个 Codex 会话 |
 | 分不清跑失败还是进程没了 | 状态机把 `failed` 和 `lost` 分开，失败带来源和错误码 |
-| worker 说做完了其实没有 | 派单带 `acceptance` 验收命令，supervisor 在 worker 退出后自己跑，不过就拒绝合入 |
+| worker 说做完了其实没有 | 派单带 `acceptance` 验收命令，supervisor 在 worker 退出后自己跑，不过就拒绝合入。PowerShell 自查：`node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列仅由宿主在退出后执行。 |
 | 改动留在本地没上线 | `land_worker` 合回主分支，`verify_push` 核对远端真有这笔提交 |
 | worktree 越堆越多 | 已合入或没有改动的在轮询时自动清；没合入的留 7 天，删之前先把未提交的改动存进它的分支。分支和证据不删 |
 
@@ -207,3 +209,10 @@ CI 跑 Ubuntu、macOS、Windows，外加一个 Node 22.13.0 的 job 卡住 `engi
 ## License
 
 MIT
+
+
+### Codex System
+
+配置 SUPERVISOR_HOME/model-policy.json 后，preflight_worker 和 create_worker 支持 worker_profile（standard、complex、mechanical、economy）。显式模型和推理级别优先。无法解析的审查结果不能通过。
+
+可选 SUPERVISOR_HOME/session-limits.json：`{"version":1,"maxReturns":{"demo":10}}` 允许 demo 会话中每个任务最多返工十次，不含首次运行。不影响其他会话。遇到 session_returns_exhausted 时由主线程检查结果，停止自动重试。

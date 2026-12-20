@@ -56,7 +56,7 @@ The grouped arguments:
 
 Without `followup_of`, `cwd`, `owned_paths` and `goal.objective` are required. A writer must also pass preflight: run `preflight_worker` with `probe_commands` and the same arguments, then give its id as `preflight_id`. `owned_paths` conflicts are reserved at dispatch, the runtime guard checks direct writes, and landing checks the whole diff again.
 
-`acceptance` runs in Bash with `errexit` and `pipefail`: an unhandled failure stops the check, including a failing test in `npm test | tail`. Workers run `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"` for the exact supervisor contract instead of retyping checks in an interactive zsh. The self-check opens the supervisor database read-only, so it needs no write access to the state directory. Handle expected failures explicitly with `if` or `||`; a timeout always fails, even when the command exits 0 after termination. Windows requires Git for Windows Bash and reports an error when it is missing. Displayed output is clipped without changing the exit code.
+`acceptance` runs in Bash with `errexit` and `pipefail`: an unhandled failure stops the check, including a failing test in `npm test | tail`. Use `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"` in Windows PowerShell, `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"` in POSIX shells. A self-check needs actual JSON results, not just exit 0. Windows contracts using the shared studio-iteration-scripts/heavy.ps1 queue run on the host after exit, not twice from the sandbox. The self-check opens the supervisor database read-only, so it needs no write access to the state directory. Handle expected failures explicitly with `if` or `||`; a timeout always fails, even when the command exits 0 after termination. Windows requires Git for Windows Bash and reports an error when it is missing. Displayed output is clipped without changing the exit code.
 
 In a repository with `package.json`, acceptance that uses local JavaScript tooling such as `npm`, `pnpm`, `vitest`, `vue-tsc`, `eslint` or `nuxi` is rejected with `workspace_setup_required` unless `workspace.setup` was provided. Dependency preparation is now a runtime gate, not a reminder for the model.
 
@@ -217,3 +217,12 @@ GUI clients (Claude Desktop, Cursor, Windsurf) are not automatic registration ta
 ## Updating this Windows fork
 
 Update the Git checkout after reviewing local changes, then rebuild the board and restart clients. No automatic npm replacement, postinstall registration or startup skill sync. Set SUPERVISOR_WORKTREES_DIR to relocate managed worktrees without moving the database. The optional studio batch adapter is described in [studio-wave.md](studio-wave.md).
+
+
+### Codex System
+
+With SUPERVISOR_HOME/model-policy.json, preflight_worker and create_worker accept worker_profile: standard, complex, mechanical or economy. Explicit model and reasoning_effort win. Unknown review output fails closed.
+
+Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` permits ten returns per task in session demo, excluding the initial run. Omitted sessions are unaffected. On session_returns_exhausted inspect the current result instead of looping.
+
+[Rolling queues and model profiles](../examples/rolling-queue/README.md) · The board separates worker completion, tests, review and landing. Environment probes pin file hashes without copying source bodies into a second prompt.

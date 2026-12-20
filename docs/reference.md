@@ -56,7 +56,7 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 
 不带 `followup_of` 时 `cwd`、`owned_paths`、`goal.objective` 必填。写 worker 还必须通过 preflight：先用同一套参数跑带 `probe_commands` 的 `preflight_worker`，通过后把它的 id 填进 `preflight_id`。`owned_paths` 的写冲突在派单时预留，运行时 guard 会查直接写入，land 会再查完整 diff。
 
-`acceptance` 在 Bash 中启用 `errexit` 和 `pipefail`：未处理的失败会停止检查，`npm test | tail` 中的测试失败也会保留。worker 自查必须运行 `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，它只读 supervisor 状态库中的验收契约，不需要写数据目录；不要手抄到 zsh，变量拆词等交互壳差异不会污染证据。写 worker 不能只用 `test -s`、`test -f` 或 `[ -e ]` 这类文件存在性命令交付；要加真实 test、endpoint probe 或结构化执行证据。识别到的 test runner 输出 `no tests to run` / `[no test files]` 时，即使退出码是 0 也判失败。预期失败用 `if` 或 `||` 显式处理；超时始终判失败，即使命令收到终止信号后退出 0。Windows 需要 Git for Windows 的 Bash；找不到会报错。显示的输出会裁剪，退出码不会因此改变。
+`acceptance` 在 Bash 中启用 `errexit` 和 `pipefail`：未处理的失败会停止检查，`npm test | tail` 中的测试失败也会保留。worker 自查在 PowerShell 运行 `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，在 POSIX shell 运行 `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`。必须核对实际 JSON 结果，不能只看退出码。Windows 上用 studio-iteration-scripts/heavy.ps1 排队的契约仅由宿主在 worker 退出后执行。自查工具只读 supervisor 状态库中的验收契约，不需要写数据目录；不要手抄到 zsh，变量拆词等交互壳差异不会污染证据。写 worker 不能只用 `test -s`、`test -f` 或 `[ -e ]` 这类文件存在性命令交付；要加真实 test、endpoint probe 或结构化执行证据。识别到的 test runner 输出 `no tests to run` / `[no test files]` 时，即使退出码是 0 也判失败。预期失败用 `if` 或 `||` 显式处理；超时始终判失败，即使命令收到终止信号后退出 0。Windows 需要 Git for Windows 的 Bash；找不到会报错。显示的输出会裁剪，退出码不会因此改变。
 
 `package.json` 仓库里，如果 `acceptance` 使用 `npm`、`pnpm`、`vitest`、`vue-tsc`、`eslint`、`nuxi` 等本地 JavaScript 工具，而派单没有 `workspace.setup`，会直接拒绝为 `workspace_setup_required`。这条是 runtime 硬门禁，不再靠模型记得手工链接依赖。
 
@@ -228,3 +228,12 @@ GUI 客户端（Claude Desktop、Cursor、Windsurf）不在本安装器的自动
 - npm 装的 CLI 是 `codex.cmd`，Node 拒绝直接 spawn 它。这里绕到 `node_modules/@openai/codex/bin/codex.js` 用 `node` 起，不用 `shell: true`，那样取消时只杀得掉 shell。
 - 跨进程取消用 `taskkill /PID <pid> /T /F` 杀整棵树，先确认那个 pid 跑的是 codex。
 - 除 `PATH` 外还探 `%APPDATA%\npm`、`%LOCALAPPDATA%\pnpm`、`%LOCALAPPDATA%\Volta\bin`、`%ProgramFiles%\nodejs`。
+
+
+### Codex System
+
+配置 SUPERVISOR_HOME/model-policy.json 后，preflight_worker 和 create_worker 支持 worker_profile（standard、complex、mechanical、economy）。显式模型和推理级别优先。无法解析的审查结果不能通过。
+
+可选 SUPERVISOR_HOME/session-limits.json：`{"version":1,"maxReturns":{"demo":10}}` 允许 demo 会话中每个任务最多返工十次，不含首次运行。不影响其他会话。遇到 session_returns_exhausted 时由主线程检查结果，停止自动重试。
+
+[滚动队列与模型配置](../examples/rolling-queue/README.md) · 看板区分执行完成、测试、评审和合入。环境探测只校验并固定文件哈希，不重复发送源码正文。
