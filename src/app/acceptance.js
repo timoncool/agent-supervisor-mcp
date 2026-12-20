@@ -19,6 +19,7 @@ import { dirname, join, isAbsolute, relative, resolve } from "node:path";
 import { findBinaryPath } from "../infra/bin-resolver.js";
 import { compareFailureBaseline } from "../domain/acceptance-baseline.js";
 import { MAX_ACCEPTANCE_COMMANDS, normalizeAcceptance } from "../domain/acceptance-spec.js";
+import { uiGroups, runUiGroups } from "./ui-checks.js";
 
 export { MAX_ACCEPTANCE_COMMANDS, normalizeAcceptance };
 
@@ -210,6 +211,10 @@ function runOne(command, { cwd, env, timeoutMs, onSpawn }) {
 // filled in so a cancel can stop the command that is running; `control.isCancelled`
 // is consulted between commands.
 export async function runAcceptance(commands, options = {}) {
+  if (options.uiParallel ?? ((options.env ?? process.env).SUPERVISOR_UI_CHECKS === "parallel")) {
+    const groups = uiGroups(commands);
+    if (groups) return runUiGroups(commands, groups, options, runAcceptance);
+  }
   const { cwd, env = process.env, timeoutMs = DEFAULT_ACCEPTANCE_TIMEOUT_MS, run = null, taskId = null, baseCommit = null, control = {} } = options;
   const startedAt = new Date().toISOString();
   if (!cwd || !existsSync(cwd)) {
