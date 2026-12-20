@@ -20,7 +20,7 @@
 
 **English** · [Русский](README.ru.md) · [中文](README.zh-CN.md)
 
-![Supervisor session board](docs/screenshots/board-en.png)
+![Supervisor session board](docs/screenshots/board-en-a0dc3abc.png)
 
 *Screenshots show the current interface with demo tasks and illustrative usage, not a benchmark.*
 
@@ -82,7 +82,7 @@ Compared with [zriyox 2.1.1](https://github.com/zriyox/agent-supervisor-mcp/tree
 
 The **Summary** view shows first-pass results, rework, tokens and estimated credits by model and day. It does not measure your remaining subscription quota.
 
-![Work and usage summary](docs/screenshots/summary-en.png)
+![Work and usage summary](docs/screenshots/summary-en-1a33070a.png)
 
 ## First batch
 
