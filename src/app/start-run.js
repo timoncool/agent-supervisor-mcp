@@ -8,10 +8,7 @@ import { startHostInSharedConsole } from "./windows-launch.js";
 import { closeSync, openSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-// The MCP client may disappear at any point. A detached process owns the
-// streams, exit write and acceptance until all three settle; IPC is only a
-// startup handshake and never the channel carrying worker results.
-export async function startTrackedRun(job) {
+async function prepareRunContext(job) {
   const delivered = job.record.input_context?.delivered_hash ?? null;
   const compiled = await compileWorkerContext(job.record, { attempt: (job.record.run_count ?? 0) + 1 });
   job.record = {
@@ -29,9 +26,20 @@ export async function startTrackedRun(job) {
   // Context files go ahead of the task (the report format stays last), and only
   // when the thread lacks this set: a first run or new files. The run host sets
   // delivered_hash once the worker spawns, so a failed start is retried in full.
-  const { text: inlined, included } = compiled.contentHash !== delivered ? await inlineContextFiles(compiled.sourceRefs) : { text: "", included: 0 };
+  // Environment probes execute the declared commands only. Keep the validated
+  // refs, hashes and contracts above, but don't send source twice or claim that
+  // a probe delivered the implementation payload.
+  const sendFiles = !job.record.guard_policy?.preflight && compiled.contentHash !== delivered;
+  const { text: inlined, included } = sendFiles ? await inlineContextFiles(compiled.sourceRefs) : { text: "", included: 0 };
   if (included > 0) job.deliveredHash = compiled.contentHash;
   job.prompt = `${compiled.text}\n\n${inlined ? `${inlined}\n\n` : ""}${job.prompt}\n\nRequired input refs (read-only): ${JSON.stringify(compiled.sourceRefs)}\nRequired contracts: ${JSON.stringify(job.record.input_context.contracts ?? [])}`;
+}
+
+// The MCP client may disappear at any point. A detached process owns the
+// streams, exit write and acceptance until all three settle; IPC is only a
+// startup handshake and never the channel carrying worker results.
+export async function startTrackedRun(job) {
+  await prepareRunContext(job);
   // Checked on the prompt as sent: handoff, inlined files and task together.
   if (Buffer.byteLength(job.prompt, "utf8") > MAX_RUN_HOST_PROMPT_BYTES) {
     const result = failedStart(job.record, `worker prompt is too large for the detached run host IPC channel (maximum ${MAX_RUN_HOST_PROMPT_BYTES} bytes); reduce the task text or the context files`);
