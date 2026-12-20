@@ -4,6 +4,7 @@ import { runsDir } from "../paths.js";
 import { canonicalRemoteForRoot, decodeJson, encodeJson, ensureControlRecords, ensureFilesystem, openDb, runWithRetry } from "./db.js";
 import { readNativeGoal } from "./runner-readers.js";
 import { TASK_COLUMNS } from "./schema.js";
+import { checkSessionReturns } from "./session-limits.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -42,8 +43,10 @@ export function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // A sandboxed observer can be denied access to a live host. Do not
+    // interrupt its acceptance or free its claims on a permissions error.
+    return error.code === "EPERM" || error.code === "EACCES";
   }
 }
 
@@ -73,10 +76,14 @@ export async function readTaskSummaries() {
     SELECT id, title, status, phase, session_id, thread_id, goal_objective, goal_status, model,
            sandbox, project_root, cwd, worktree_path, workspace_kind, workspace_metadata, base_commit,
            owned_paths, depends_on, followup_of, resumed_from, run_count, current_action,
-           last_message, changed_files, landed_at, error, exit_code, pid, created_at, started_at,
+           last_message, changed_files, landed_at, landed_head, error, exit_code, pid, created_at, started_at,
            updated_at, completed_at, worker,
            json_array_length(commands) AS command_count,
-           json_object('status', json_extract(acceptance_results, '$.status')) AS acceptance_results
+           CASE WHEN json_extract(acceptance_results, '$.run') IS NULL
+             THEN json_object('status', json_extract(acceptance_results, '$.status'))
+             ELSE json_object('status', json_extract(acceptance_results, '$.status'),
+                              'run', json_extract(acceptance_results, '$.run'))
+           END AS acceptance_results
     FROM tasks ORDER BY created_at ASC
   `).all();
   return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), summary_snapshot: true }));
@@ -218,6 +225,7 @@ export async function claimTaskRun(taskId, expectedRun) {
         || (claim && isPidAlive(claim.owner_pid));
       let token = null;
       if (!busy) {
+        checkSessionReturns(row);
         checkOwnership(taskId,decodeJson(row.owned_paths,[]));
         token = randomUUID();
         connection.prepare("INSERT INTO run_claims VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET token=excluded.token,owner_pid=excluded.owner_pid")
