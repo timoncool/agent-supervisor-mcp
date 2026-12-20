@@ -22,6 +22,8 @@
 
 ![Supervisor session board](docs/screenshots/board-en.png)
 
+*Screenshots show the current interface with demo tasks and illustrative usage, not a benchmark.*
+
 </div>
 
 [Quick start](#quick-start) · [Fork vs upstream](#fork-vs-upstream) · [First batch](#first-batch) · [Profiles](#profiles-and-limits) · [Tools](#tools) · [Troubleshooting](#troubleshooting)
@@ -160,6 +162,12 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | path to a runner module other than the built-in `codex` and `claude` |
 
 From the checkout, run `node src/interface/bin/cli.js --help create_worker` to inspect the worker arguments.
+
+## How this differs from built-in subagents
+
+The lead still decides what to delegate and what to accept. Supervisor starts separate CLI processes and records their attempts, checks and landing commits in SQLite. A new lead can find the workers by session ID, inspect the diff and continue without relying on the original conversation.
+
+Use a built-in subagent for a quick second opinion. Use Supervisor when several changes need separate file ownership, test evidence and a reviewable handoff. It does not wake a sleeping lead or approve its own results.
 
 ## State and uninstall
 
