@@ -14,7 +14,9 @@ export function leadSnapshot(queue, lookup, dispatcher, now = Date.now()) {
       if (["running","queued","starting"].includes(row.status))
         return {...task,status:"running",phase:"rework"};
     }
-    return ["running","done"].includes(task.status) && row.landed_at && row.landed_head
+    // A lead may finish an escalated worker outside the dispatcher. Only a
+    // matching ID with both landing fields supersedes its old exception.
+    return ["running","done","manual","blocked","failed"].includes(task.status) && row.landed_at && row.landed_head
       ? {...task,status:"landed"} : task;
   });
   const counts = {};

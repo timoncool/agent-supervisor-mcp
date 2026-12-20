@@ -22,6 +22,21 @@ test("review uses the final file, not CLI chatter, and fails closed", async () =
   assert.equal((await review(()=>({code:0,out:JSON.stringify(clean)}))).error,"review_missing_final_message");
   assert.equal((await review(()=>({code:0,timedOut:true}))).error,"review_timeout");
 });
+test("manual, failed and blocked rows reflect a confirmed landing without rewriting the queue", () => {
+  const tasks = ["manual", "failed", "blocked", "blocked", "manual"].map((status, i) =>
+    ({id: "task-" + i, worker_id: "w" + i, status}));
+  const before = JSON.stringify(tasks);
+  const report = leadSnapshot({tasks}, id => ({
+    id: id === "w4" ? "different-worker" : id,
+    status: "completed", run_count: 3, check_run: 3, check_status: "passed",
+    landed_at: "now", landed_head: id === "w3" ? null : "sha"
+  }), true);
+  assert.equal(report.counts.landed, 3);
+  assert.deepEqual(report.exceptions, ["task-3", "task-4"]);
+  assert.deepEqual(report.missing, ["task-4"]);
+  assert.equal(JSON.stringify(tasks), before);
+});
+
 test("lead handoff separates a test pass from landing and ignores a stale check",()=>{
   const q={maxAwaitingLead:2,tasks:[
     {id:"a",worker_id:"a",status:"done",finished_at:"2026-12-20T16:59Z"},
