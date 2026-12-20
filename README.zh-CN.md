@@ -4,15 +4,6 @@
 
 [滚动队列与模型配置](examples/rolling-queue/README.md) · 看板区分执行完成、测试、评审和合入。环境探测只校验并固定文件哈希，不重复发送源码正文。
 
-[![npm version](https://img.shields.io/npm/v/agent-supervisor-mcp.svg)](https://www.npmjs.com/package/agent-supervisor-mcp)
-[![npm downloads](https://img.shields.io/npm/dm/agent-supervisor-mcp.svg)](https://www.npmjs.com/package/agent-supervisor-mcp)
-[![license](https://img.shields.io/npm/l/agent-supervisor-mcp.svg)](LICENSE)
-[![CI](https://github.com/zriyox/agent-supervisor-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/zriyox/agent-supervisor-mcp/actions/workflows/ci.yml)
-[![node](https://img.shields.io/badge/node-%3E%3D22.13.0-339933.svg)](package.json)
-[![agent-supervisor-mcp on Glama](https://glama.ai/mcp/servers/zriyox/agent-supervisor-mcp/badges/score.svg)](https://glama.ai/mcp/servers/zriyox/agent-supervisor-mcp)
-
-官网 [agent-supervisor.zriyo.com](https://agent-supervisor.zriyo.com) · 给模型读的 [llms.txt](https://agent-supervisor.zriyo.com/llms.txt) · [参考手册](docs/reference.md)
-
 让几个 agent 同时改一个仓库，结果是互相覆盖，没人说得清谁改了什么，主线程的上下文还被 worker 的输出塞满。
 
 agent-supervisor-mcp 是一个 MCP server。主线程（Claude Code、Codex 或任何 MCP 客户端）用它同时指挥多个 Codex CLI worker：一个 worker 一个 Git worktree，状态写进 SQLite，另有一个网页看板。派单和记账都在磁盘上，不占模型上下文。
@@ -45,18 +36,18 @@ worker 也可以是 Claude Code：`create_worker` 带 `runner: "claude"`。它�
 
 要 Node.js 22.13.0 以上，`codex` CLI 在 `PATH` 里。macOS、Linux、Windows 都行。
 
-```bash
-npm install -g agent-supervisor-mcp
-```
-
-安装脚本会给检测到的 Claude Code 和 Codex 装 skill、注册 MCP，装完重启它们。没注册上（比如用了 `--ignore-scripts`）就跑一次 `agent-supervisor-setup`，或者手动加：
+此分支从 GitHub 安装，npm 上的同名包是上游版本。
 
 ```bash
-claude mcp add -s user agent-supervisor -- npx -y agent-supervisor-mcp
-codex mcp add agent-supervisor -- npx -y agent-supervisor-mcp
+git clone https://github.com/timoncool/agent-supervisor-mcp.git
+cd agent-supervisor-mcp
+npm ci
+npm --prefix web ci
+npm run web:build
+node src/interface/bin/setup.js --target codex
 ```
 
-Claude Desktop、Cursor、Windsurf 这类 GUI 客户端要自己改 MCP 配置，写法在[参考手册](docs/reference.md#环境变量)。只要 skill 不要 MCP：`npx skills add zriyox/agent-supervisor-mcp`。
+Claude Code 用户请将 `codex` 换成 `claude`。重启客户端。要使用全局命令，在本地仓库内运行 `npm install -g .`。
 
 然后在 Claude Code 里说人话：
 
@@ -78,7 +69,7 @@ worker 自己不提交。它的改动留在 `worker/<taskId>` 分支，等主线
 想看着它们跑，开看板：
 
 ```bash
-agent-supervisor-web     # 或 npx -p agent-supervisor-mcp agent-supervisor-web
+npm run web
 ```
 
 打开 `http://127.0.0.1:7877`。按 session 看每路 worker 的状态、正在跑的命令、改动和事件，还能旁问：从 worker 的线程 fork 一个只读会话来答，不打断它手上的活。看板只看，不派单也不取消。
@@ -154,11 +145,11 @@ subagent 自己也能开 worktree，所以文件隔离不算差别。差别在�
 | `SUPERVISOR_HOME` | `~/.agent-supervisor` | 状态根目录。MCP 和看板要指同一个 |
 | `CODEX_BIN` | `codex` | Codex CLI 路径。GUI 客户端的 `PATH` 里常常没有它 |
 | `SUPERVISOR_WEB_PORT` | `7877` | 看板端口 |
-| `AGENT_SUPERVISOR_NO_AUTO_UPDATE` | 未设 | `1` 关掉后台自动更新，只提醒 |
+| `SUPERVISOR_WORKTREES_DIR` | SUPERVISOR_HOME/worktrees | 独立的工作树目录 |
 
 其余变量、worker 的七种状态、沙箱默认放开哪些缓存目录，都在[参考手册](docs/reference.md)。
 
-更新不用管。server 启动时后台查一次 registry，有新版就另起进程 `npm i -g`，正在跑的会话不受影响，下一个新会话就是新版。只对全局安装的那份生效。
+使用 `git pull --ff-only` 更新后重新安装依赖、构建看板并重启客户端。此分支不在后台自动更新。
 
 卸载：
 
@@ -166,7 +157,6 @@ subagent 自己也能开 worktree，所以文件隔离不算差别。差别在�
 npm uninstall -g agent-supervisor-mcp
 claude mcp remove -s user agent-supervisor
 codex mcp remove agent-supervisor
-rm -rf ~/.claude/skills/agent-supervisor ~/.agents/skills/agent-supervisor ~/.codex/skills/agent-supervisor ~/.agent-supervisor
 ```
 
 ## 排查

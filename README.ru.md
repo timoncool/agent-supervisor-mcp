@@ -1,129 +1,112 @@
 <div align="center">
 
-# agent-supervisor-mcp — русифицированный форк для Windows
+<img src="docs/logo.svg" alt="" width="88" height="88" />
 
-**MCP-сервер, через который Claude Code раздаёт задачи многим Codex-работникам сразу, каждому в своей git worktree, и вливает их работу только после прохождения тестов.**
+# Agent Supervisor MCP
+
+*Один ведущий. Несколько исполнителей. Проверка перед каждым вливанием.*
+
+**Дайте Codex или Claude Code несколько независимых задач. Каждый исполнитель работает в отдельном Git worktree. На доске видно, кто пишет код, где идут тесты и какие изменения ждут вашей проверки.**
+
+[![Быстрый старт](https://img.shields.io/badge/Установка-Codex_·_Claude_Code-7c3aed?style=for-the-badge)](#быстрый-старт)
+[![Примеры очередей](https://img.shields.io/badge/Примеры-Очереди-0078D6?style=for-the-badge)](examples/rolling-queue/README.md)
+[![Поддержать](https://img.shields.io/badge/Support-Donate-ff69b4?style=for-the-badge)](#поддержать-автора)
 
 [![License](https://img.shields.io/github/license/timoncool/agent-supervisor-mcp?style=flat-square)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/timoncool/agent-supervisor-mcp?style=flat-square)](https://github.com/timoncool/agent-supervisor-mcp/stargazers)
-[![Last Commit](https://img.shields.io/github/last-commit/timoncool/agent-supervisor-mcp?style=flat-square)](https://github.com/timoncool/agent-supervisor-mcp/commits)
-[![Upstream](https://img.shields.io/badge/fork%20of-zriyox%2Fagent--supervisor--mcp-6366f1?style=flat-square)](https://github.com/zriyox/agent-supervisor-mcp)
+[![Last commit](https://img.shields.io/github/last-commit/timoncool/agent-supervisor-mcp?style=flat-square)](https://github.com/timoncool/agent-supervisor-mcp/commits/main/)
+[![Node.js](https://img.shields.io/badge/Node.js-22.13%2B-339933?style=flat-square)](package.json)
+[![Upstream](https://img.shields.io/badge/fork_of-zriyox-6366f1?style=flat-square)](https://github.com/zriyox/agent-supervisor-mcp)
 
-**[English](README.md)** · **[Русский](README.ru.md)** · **[中文 (оригинал)](README.zh-CN.md)**
+[English](README.md) · **Русский** · [中文](README.zh-CN.md)
 
-![Экран «Сводка» на доске](docs/screenshots/summary-ru.png)
+![Сессия на доске Supervisor](docs/screenshots/board-ru.png)
 
 </div>
 
-[Очереди, профили моделей и приёмка](examples/rolling-queue/README.md) · Панель разделяет завершение работы, тесты, ревью и вливание. Проба проверяет хеши файлов, не отправляя исходники модели второй раз.
-
-agent-supervisor-mcp отдаёт задачи по коду из Claude Code (или любого MCP-клиента) работникам Codex CLI: ведущая модель планирует и проверяет, а код пишут работники по вашей подписке ChatGPT. Этот форк [zriyox/agent-supervisor-mcp](https://github.com/zriyox/agent-supervisor-mcp) русифицирован и сделан для ежедневной работы на Windows: без консольных окон, с доской на русском, английском и китайском, «Сводкой» по работе и расходам, CLI и более строгой приёмкой.
-
-## Чем отличается от оригинала
-
-| | [Оригинал](https://github.com/zriyox/agent-supervisor-mcp) | Этот форк |
-|---|---|---|
-| Windows | каждая команда работника мигает окном консоли и забирает фокус | работники в общей скрытой консоли, окон нет |
-| Язык доски | китайский | русский, английский, китайский — из браузера, переключается |
-| Экран «Сводка» | — | выдано, влито, доля принятых с первого раза, доработки, токены и кредиты по дням и моделям |
-| Узкие экраны | — | раскладка для 375 px и планшетов |
-| CLI | — | `agent-supervisor <инструмент> --args '<json>'` на тех же инструментах |
-| Решения ведущего | — | `note_worker`; «принято» нельзя поставить, пока не прошла приёмка |
-| Устаревшая приёмка | помечается, влить всё равно можно | влить нельзя, пока работу не перепроверили на текущем коде |
-| Файлы контекста | передаются путями с хэшами, работник читает их сам | кладутся в промпт работника (до 120 тыс. символов) |
-| Провайдер на работника | один на всех, задаётся в общем конфиге Codex | свой у каждого: `model: "deepseek/deepseek-flash"` рядом с работниками на ChatGPT в одной пачке ([как](#работники-на-deepseek)) |
-| Усилие рассуждения | `minimal`–`high` | вплоть до `xhigh` и `max` |
-| Обновления | фоновое автообновление из npm | нет: обновление через `git pull` |
-| Раннеры | встроенные, по имени npm-пакета или из файла | встроенные или из указанного файла |
-| Установка | `npm install -g agent-supervisor-mcp` | из этого репозитория (ниже) |
-
-Исправления ошибок отправляются автору оригинала пулл-реквестами.
-
-## Возможности
-
-- **Работники на DeepSeek и любых провайдерах** — модель выбирается для каждого работника одним аргументом (`deepseek/deepseek-flash`), в одной пачке можно смешивать провайдеров, с теми же worktree, приёмкой и вливанием ([как](#работники-на-deepseek))
-- **Параллельные работники без столкновений** — у каждого своя git worktree и ветка; пересечение `owned_paths` проверяется до старта
-- **Приёмку не подделать** — сервер сам гоняет ваши тесты после работника и не вливает упавшую или устаревшую работу
-- **Мало места в контексте ведущего** — логи работников лежат на диске; ведущий читает сжатую сводку по всем работникам (до 7000 байт) и диффы постранично
-- **Windows без окон** — команды работников идут в общей скрытой консоли: ничего не мигает и не крадёт фокус
-- **Экран «Сводка»** — выдано, влито, доля принятых с первого раза, доработки, токены Codex и кредиты подписки по дням и по моделям
-- **Доска на трёх языках** — русский, английский, китайский; язык берётся из браузера и переключается внизу
-- **CLI на тех же инструментах** — `agent-supervisor <инструмент> --args '<json>'` делает действия пачкой одним вызовом и всегда запускает свежий код
-- **Решения ведущего записываются** — `note_worker` хранит вердикт; «принято» (`review_ok`) нельзя поставить, пока не прошла приёмка
-- **Без фонового автообновления** — раннеры грузятся только из файла, который вы указали, а не по имени npm-пакета
+[Быстрый старт](#быстрый-старт) · [Отличия от оригинала](#отличия-от-оригинала) · [Первая группа задач](#первая-группа-задач) · [Профили](#профили-и-лимиты) · [Инструменты](#инструменты) · [Помощь](#если-что-то-не-так)
 
 ## Быстрый старт
 
-Пакет `agent-supervisor-mcp` в npm — это версия автора, форк ставится из репозитория. Нужны Node 22.13+, Git (на Windows — Git for Windows) и Codex CLI, в который выполнен вход (`codex login`).
+Устанавливайте из этого репозитория. **В реестре npm опубликован оригинал, а не этот форк.** Понадобятся Git, Node.js 22.13+ и настроенный Codex CLI с выполненным входом для запуска исполнителей Codex.
 
-**Одним сообщением в Claude Code:**
-
-```text
-Install the agent-supervisor MCP server from https://github.com/timoncool/agent-supervisor-mcp:
-clone it into a folder of your choice, run `npm ci`, `npm --prefix web ci`, `npm run web:build`
-and `npm install -g .` there, then run `agent-supervisor-setup` to install the skill and register
-the MCP server. Check that `agent-supervisor --help` lists the tools and that `codex login status`
-says I am logged in. Remind me to restart Claude Code at the end.
+```bash
+git clone https://github.com/timoncool/agent-supervisor-mcp.git
+cd agent-supervisor-mcp
+npm ci
+npm --prefix web ci
+npm run web:build
+node src/interface/bin/setup.js --target codex --dry-run
+node src/interface/bin/setup.js --target codex
+npm run web
 ```
 
-**Или вручную:**
+Для Claude Code замените `codex` на `claude` в обеих командах настройки. Если нужен только MCP без установки скилла, добавьте `--mcp-only`. Перезапустите клиент. Оставьте сервер доски запущенным и откройте [localhost:7877](http://127.0.0.1:7877/). До первой задачи доска будет пустой.
 
-1. **Клонировать**
-   ```bash
-   git clone https://github.com/timoncool/agent-supervisor-mcp.git
-   cd agent-supervisor-mcp
-   ```
-2. **Установить**
-   ```bash
-   npm ci
-   npm --prefix web ci
-   npm run web:build
-   npm install -g .
-   ```
-3. **Подключить** скилл и MCP-сервер к Claude Code и Codex, затем перезапустить Claude Code
-   ```bash
-   agent-supervisor-setup
-   ```
+<details>
+<summary>Другие MCP-клиенты, глобальная команда и обновление</summary>
 
-Обновление: `git pull`, затем `npm ci` и `npm run web:build`.
-
-Claude Desktop, Cursor и другие MCP-клиенты — тот же сервер в их конфиге (путь к папке, куда клонировали):
+Для клиента с конфигурацией в JSON укажите абсолютный путь к своей копии:
 
 ```json
 {
   "mcpServers": {
     "agent-supervisor": {
       "command": "node",
-      "args": ["C:/path/to/agent-supervisor-mcp/src/mcp-server.js"]
+      "args": ["C:/tools/agent-supervisor-mcp/src/mcp-server.js"]
     }
   }
 }
 ```
 
-## Как пользоваться
+Если нужны команды `agent-supervisor` и `agent-supervisor-web`, выполните `npm install -g .` в папке проекта. Для обновления выполните `git pull --ff-only`, повторите обе команды `npm ci` и сборку панели, затем перезапустите клиент и доску.
 
-Попросите Claude Code: *«разбей на задачи и раздай Codex-работникам»*. Установленный скилл описывает ему цикл:
+</details>
 
-1. `create_worker` — задача, файлы, которые работнику можно менять (`owned_paths`), команды приёмки, модель и усилие
-2. `wait_workers` / `poll_workers` — ожидание пачки; после каждого работника сервер сам гоняет приёмку. В PowerShell для самопроверки — `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"` (нужен результат JSON). Общую очередь студий heavy.ps1 на Windows запускает только сервер после выхода работника.
-3. `get_worker` и `get_worker_diff` — реально выполненные команды с кодами выхода, затем дифф
-4. `land_worker` — влить принятую работу в вашу ветку, или `resume_worker` — вернуть работнику с замечаниями
+## Отличия от оригинала
 
-Доска открывается на `http://127.0.0.1:7877` (`agent-supervisor-web`): все пачки, их работники, отчёты и события.
+Сравнение с [zriyox 2.1.1](https://github.com/zriyox/agent-supervisor-mcp/tree/a2482943cf4301b8087b4cec88d15c77c73ce28c). В обеих версиях есть отдельные рабочие деревья Git, контроль пересечения файлов, приёмочные тесты, CLI, `note_worker` и защита от вливания устаревшего результата.
 
-![Пачка работников на доске](docs/screenshots/board-ru.png)
- Те же инструменты работают из командной строки:
+| Что сравниваем | Оригинал 2.1.1 | Этот форк |
+|---|---|---|
+| Доска | Сессии и события исполнителей | Интерфейс на русском, английском и китайском. В очереди отдельно видны работа над кодом, тесты, ревью, ожидание ведущего и уже влитые изменения. |
+| Контекст | Исходники могут попасть и в пробу, и к исполнителю | Проба проверяет хеши и ограничения. Содержимое файлов в пределах бюджета получает исполнитель. |
+| Выбор модели | Модель и глубина рассуждения в каждом вызове | Можно задать общий профиль для пробы и исполнителя. Явные параметры важнее профиля. |
+| Доработки | Продолжение существующей задачи | Можно ограничить число возвратов каждой задачи в выбранной сессии. Смена базы не обнуляет счётчик. |
+| Windows | Команды в синтаксисе shell | Команды для PowerShell и отдельная обработка запуска Codex CLI из настольного клиента. |
+| Приёмка | Последовательный запуск команд | Совместимые проверки UI и Rust можно запускать параллельно. Незнакомые команды остаются последовательными. |
+| Рабочие копии | В каталоге Supervisor | Их можно вынести на другой диск, оставив базу на месте. |
+| Обновления | Механизм обновлений из npm и синхронизация скилла при старте | Явная установка и обновление через Git. Старт MCP не перезаписывает ваш скилл. |
 
-```bash
-agent-supervisor poll_workers --args '{}'
-agent-supervisor --help create_worker
-```
+На экране **«Сводка»** видно, сколько задач приняли с первого раза, сколько вернули на доработку, как распределились токены и расчётные кредиты по моделям и дням. Это не остаток лимита подписки.
+
+![Работа и расход по моделям](docs/screenshots/summary-ru.png)
+
+## Первая группа задач
+
+Пример запроса для проекта, в котором уже есть тесты:
+
+> Работай через Agent Supervisor. Раздели задачу максимум на три независимые части без пересечения файлов. До запуска подготовь все брифы и точные команды тестов. По мере готовности проверяй выполненные команды, изменения тестов и весь diff. Замечания возвращай тому же исполнителю. Принятые изменения влей локально и проверь общий сценарий. В удалённый репозиторий ничего не отправляй.
+
+1. Ведущий проверяет базовый коммит, задаёт разрешённые файлы (`owned_paths`), контекст, команды и критерий приёмки. Сначала `preflight_worker`, затем `create_worker`.
+2. Следите за пачкой через `wait_workers` или `poll_workers`. Исполнитель мог закончить, пока тесты ещё идут. Сверьте номер запуска и результаты в `get_worker`.
+3. Проверьте `get_worker_diff`, запишите решение через `note_worker`. Для возврата используйте `resume_worker` с примером воспроизведения. Для вливания — `land_worker`. После этого проверьте общий сценарий.
+4. После перезапуска найдите существующие задачи через `find_works` и сверьте их ID. Не создавайте дубликаты. **«Готово» не значит «влито».**
+
+## Профили и лимиты
+
+Задайте один `SUPERVISOR_HOME` для MCP и доски. Оба файла необязательны и лежат в этом каталоге.
+
+- [Пример model-policy.json](examples/rolling-queue/model-policy.example.json): укажите доступные вам модели и уровни рассуждения. Передавайте одинаковый `worker_profile` (`standard`, `complex`, `mechanical` или `economy`) при проверке среды и выдаче задачи.
+- `session-limits.json`: `{"version":1,"maxReturns":{"demo":10}}` даёт каждой задаче сессии `demo` десять возвратов сверх первого запуска. Других сессий лимит не касается. При `session_returns_exhausted` ведущий разбирает результат вместо очередного повтора.
+
+В [примерах очереди](examples/rolling-queue/README.md) есть команда чтения состояния, освобождение слота модели на время тестов и проверка отчёта ревью. Это компоненты для своего диспетчера, **не готовая автораздача**. Пустой или противоречивый отчёт не считается одобрением.
 
 ## Работники на DeepSeek
 
 Любой работник может работать на API DeepSeek вместо ChatGPT, выбор — для каждого работника одной строкой `model`: в одной пачке часть на ChatGPT, часть на DeepSeek. Worktree, `owned_paths`, приёмка, вливание и доска остаются прежними, меняются только модель и счёт. Codex ходит в DeepSeek через свой механизм `model_providers`.
 
-DeepSeek платится за токены с вашего API-ключа: `deepseek-flash` стоит $0,30 за вход и $1,20 за выход за 1 млн токенов в часы пик и вдвое дешевле в остальное время ([цены](https://api-docs.deepseek.com/quick_start/pricing/)). Для сравнения: на Terminal-Bench 4.1 `deepseek-flash` на high решает 29,8% задач, GPT-6.2 Sol — 58,1%.
+Провайдер отдельно тарифицирует запросы API. Проверьте [актуальные цены](https://api-docs.deepseek.com/quick_start/pricing/).
 
 1. **Добавьте провайдера** в конфиг Codex, с которым работают работники (`$CODEX_HOME/config.toml`):
    ```toml
@@ -133,15 +116,11 @@ DeepSeek платится за токены с вашего API-ключа: `dee
    env_key = "DEEPSEEK_API_KEY"
    wire_api = "responses"
    ```
-2. **Передайте ключ MCP-серверу** — `DEEPSEEK_API_KEY` в его окружении, например:
-   ```bash
-   claude mcp add -s user agent-supervisor -e DEEPSEEK_API_KEY=sk-... -- node /path/to/agent-supervisor-mcp/src/mcp-server.js
-   ```
+2. **Передайте ключ** через переменную окружения `DEEPSEEK_API_KEY` процесса MCP. Не записывайте его в историю команд и Git.
 3. **Запускайте** с провайдером перед моделью:
    ```json
    { "model": "deepseek/deepseek-flash", "reasoning_effort": "high" }
    ```
-   `max` стоит включать на повтор после провала.
 
 Если есть `$CODEX_HOME/catalogs/deepseek.json`, форк передаёт его Codex как `model_catalog_json` только для запусков на DeepSeek: из него Codex знает окно контекста и уровни рассуждения модели. Любой другой провайдер из `model_providers` подключается так же: `<провайдер>/<модель>`.
 
@@ -156,7 +135,7 @@ DeepSeek платится за токены с вашего API-ключа: `dee
 | `resume_worker` | Продолжает ту же сессию работника с замечаниями; может сперва перебазировать на свежий код |
 | `cancel_worker` | Останавливает работника или его приёмку; worktree и правки остаются |
 | `poll_workers` | Сжатая таблица всех работников, дальше только изменения с прошлого курсора |
-| `wait_workers` | Ждёт, пока работники закончат, до 60 с за вызов |
+| `wait_workers` | Ждёт, пока работники закончат, по умолчанию до 60 с |
 | `get_worker` | Один работник: статус, отчёт, реально выполненные команды с кодами выхода, приёмка |
 | `get_worker_diff` | Что работник изменил: список файлов, затем патчи постранично |
 | `ask_worker` | Вопрос в сторону — копии сессии работника только на чтение |
@@ -172,41 +151,33 @@ DeepSeek платится за токены с вашего API-ключа: `dee
 | Переменная | Что делает |
 |---|---|
 | `SUPERVISOR_HOME` | где лежат состояние, логи и worktree работников (по умолчанию `~/.agent-supervisor`) |
+| `SUPERVISOR_WORKTREES_DIR` | отдельный каталог рабочих деревьев, одинаковый для всех процессов |
+| `SUPERVISOR_UI_CHECKS` | `parallel` включает параллельную проверку только для совместимых наборов |
 | `CODEX_HOME` | отдельный конфиг Codex для работников: свой вход, `AGENTS.md`, провайдеры моделей |
 | `CODEX_BIN` | путь к Codex, если его нет в `PATH` |
 | `AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS` | сколько дней хранить невлитые worktree |
 | `SUPERVISOR_WEB_PORT` | порт доски (по умолчанию `7877`) |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | путь к раннеру, кроме встроенных `codex` и `claude` |
 
-## Чем это отличается от сабагентов Claude Code
-
-Сабагент тоже может работать в своей worktree, так что разница не в изоляции файлов, а в модели и процессе.
-
-| | Сабагент Claude Code | Работник agent-supervisor |
-|---|---|---|
-| Какие модели | Только Claude | Любые, для которых в Codex CLI есть провайдер |
-| Кто делает работу | Сам Claude Code | Отдельный процесс `codex exec` |
-| Два работника пишут один файл | Пути не объявляются | Пересечение `owned_paths` проверяется до запуска и отклоняется |
-| Главная сессия упала | Работу не собрать | Работники и приёмка доходят до конца; новое окно находит их через `find_works` |
-| Кто может управлять | Только Claude Code | Любой MCP-клиент |
-| Видно ли процесс | Только итоговый ответ | Сырой JSONL и веб-доска |
+Из папки проекта выполните `node src/interface/bin/cli.js --help create_worker`, чтобы посмотреть параметры запуска.
 
 ## Где лежит состояние и как удалить
 
 Всё хранится в `SUPERVISOR_HOME` (по умолчанию `~/.agent-supervisor`): `data/supervisor.sqlite` — учёт работников, `data/runs/<taskId>.jsonl` — сырой вывод Codex, `worktrees/<taskId>/` — рабочие копии. MCP-сервер и доска должны смотреть в одну папку.
 
+Для отключения выберите команды для своих клиентов. Удаляйте глобальный пакет только если ставили его. Сохраните базу, рабочие деревья и локальные скиллы, пока не проверите невлитые изменения.
+
 ```bash
 npm uninstall -g agent-supervisor-mcp
 claude mcp remove -s user agent-supervisor
 codex mcp remove agent-supervisor
-rm -rf ~/.claude/skills/agent-supervisor ~/.agents/skills/agent-supervisor ~/.codex/skills/agent-supervisor ~/.agent-supervisor
 ```
 
 ## Если что-то не так
 
 | Симптом | Причина | Что делать |
 |---|---|---|
-| Нет в `claude mcp list` | Сервер не зарегистрирован | `agent-supervisor-setup` |
+| Нет в `claude mcp list` | Сервер не зарегистрирован | `node src/interface/bin/setup.js` |
 | Работник сразу `failed`, `spawn codex ENOENT` | Codex нет в `PATH` процесса | Задать `CODEX_BIN` |
 | `codex only resolved to a shell shim` | Windows нашёл только `.cmd`, файлов пакета нет | Переустановить `@openai/codex` или указать `CODEX_BIN` на `codex.exe` |
 | `Cannot find module 'node:sqlite'` | Node старше 22.13.0 | Обновить Node |
@@ -234,12 +205,10 @@ rm -rf ~/.claude/skills/agent-supervisor ~/.agents/skills/agent-supervisor ~/.co
 ## Другие проекты [@timoncool](https://github.com/timoncool)
 
 | Проект | Описание |
-|---------|-------------|
-| [telegram-api-mcp](https://github.com/timoncool/telegram-api-mcp) | Telegram Bot API как MCP-сервер |
-| [civitai-mcp-ultimate](https://github.com/timoncool/civitai-mcp-ultimate) | Civitai API как MCP-сервер |
-| [trail-spec](https://github.com/timoncool/trail-spec) | TRAIL — протокол трекинга контента |
-| [ACE-Step Studio](https://github.com/timoncool/ACE-Step-Studio) | AI-студия музыки — песни, вокал, каверы, клипы |
-| [VideoSOS](https://github.com/timoncool/videosos) | AI-видеопродакшн в браузере |
+|---|---|
+| [Ultimate Music Studio](https://github.com/timoncool/YuE2-Studio) | Создание песен на нескольких локальных движках с общей библиотекой. |
+| [VideoSOS](https://github.com/timoncool/videosos) | Генерация медиа и монтаж видео на таймлайне в настольном приложении. |
+| [ACE-Step Studio](https://github.com/timoncool/ACE-Step-Studio) | Отдельная музыкальная студия. Обновления движка выходят в Ultimate Music Studio. |
 
 ## Авторы
 
@@ -269,10 +238,3 @@ rm -rf ~/.claude/skills/agent-supervisor ~/.agents/skills/agent-supervisor ~/.co
 ## Лицензия
 
 [MIT](LICENSE) — © zriyo; изменения форка © Nerual Dreming, на тех же условиях.
-
-
-### Codex System
-
-При наличии SUPERVISOR_HOME/model-policy.json preflight_worker и create_worker поддерживают worker_profile: standard, complex, mechanical, economy. Явные model и reasoning_effort приоритетны. Неизвестный формат ревью не считается успешным.
-
-Необязательный SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` даёт каждой задаче сессии demo десять возвратов сверх первого запуска. Остальные сессии не затронуты. При session_returns_exhausted ведущий разбирает результат вместо повтора.
