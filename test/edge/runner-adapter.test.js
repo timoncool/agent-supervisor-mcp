@@ -3,6 +3,18 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { repoRoot } from "./helpers.js";
 import { CodexRunnerAdapter } from "../../src/runners/codex/adapter.js";
+import { runSync } from "../../src/infra/process.js";
+
+test("Windows npm detached worker drops only the desktop package claim", { skip: process.platform !== "win32" }, () => {
+  const env = { ...process.env, CODEX_BIN: "C:/npm/node_modules/@openai/codex/bin/codex.js",
+    CODEX_WINDOWS_REGISTERED_CORE: "1", CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY: "keep" };
+  const target = new CodexRunnerAdapter({ env }).resolveTarget();
+  const result = runSync(process.execPath, ["-e",
+    "console.log(JSON.stringify([process.env.CODEX_WINDOWS_REGISTERED_CORE, process.env.CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY]))"
+  ], { env: { ...env, ...target.env }, windowsHide: true, encoding: "utf8" });
+  assert.deepEqual(JSON.parse(result), [null, "keep"]);
+  assert.equal(env.CODEX_WINDOWS_REGISTERED_CORE, "1");
+});
 
 test("CodexRunnerAdapter exposes the worker lifecycle contract", () => {
   const adapter = new CodexRunnerAdapter({ env: { ...process.env, CODEX_BIN: join(repoRoot, "test", "fixtures", "fake-codex.js") } });

@@ -49,13 +49,22 @@ export function buildGoalPreamble({ objective, tokenBudget = null, resume = fals
 
 export const REPORT_SECTIONS = ["Result", "Verification", "Not done / risks"];
 
+// An unqualified $NAME in PowerShell can silently run node with no script.
+export function workerCliCommands(platform = process.platform) {
+  const prefix = platform === "win32" ? "$env:" : "$";
+  return {
+    acceptance: `node "${prefix}AGENT_SUPERVISOR_ACCEPTANCE_CLI"`,
+    stage: `node "${prefix}AGENT_SUPERVISOR_STAGE_CLI"`
+  };
+}
+
 // The first thing a worker reads, and the only place the run's write boundary
 // is stated. A worker is not always an editor: a read-only one can only read,
 // and one with no owned_paths lands nothing, so both are told what their shell
 // may do instead of being told to use apply_patch they cannot use.
 export function buildGuardPreamble({ sandbox, ownedPaths = [], allowedCommands = [], forbid = [], networkAccess = false, workspaceKind = null } = {}) {
   const forbidden = JSON.stringify(forbid);
-  const stage = 'For a long gate, checkpoint phases with node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "current check"; stage text is visible to status/overview/wait and must not contain secrets.';
+  const stage = `For a long gate, checkpoint phases with ${workerCliCommands().stage} "gate:s3" --detail "current check"; stage text is visible to status/overview/wait and must not contain secrets.`;
   if (sandbox === "read-only") {
     return [
       "Runtime supervisor guard: this is a read-only task.",
@@ -93,10 +102,24 @@ export function buildGuardPreamble({ sandbox, ownedPaths = [], allowedCommands =
 // anyway) and would stop it from running them before it reports, which is
 // the cheapest fix loop there is. The supervisor runs them again after the
 // worker exits regardless of what the worker says.
-export function buildAcceptanceBlock(acceptance, { resume = false } = {}) {
+export function buildAcceptanceBlock(acceptance, { resume = false, platform = process.platform } = {}) {
   const commands = Array.isArray(acceptance) ? acceptance.filter(Boolean) : [];
   if (commands.length === 0) return "";
-  const runner = 'Run node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI" to execute this exact contract through the supervisor\'s non-interactive Bash with errexit and pipefail. Do not retype the commands in zsh; the interactive shell is not the acceptance shell.';
+  // Studio heavy.ps1 takes a host-wide FIFO ticket outside the worktree.
+  // The authoritative post-exit checks run unchanged, including mixed lists.
+  if (platform === "win32" && commands.some(check =>
+    /^pwsh(?:\.exe)?\s+(?:-NoProfile\s+)?-File\s+["']?[^"']*[\\/]studio-iteration-scripts[\\/]heavy\.ps1["']?(?:\s|$)/i.test(
+      (typeof check === "string" ? check : check.command)?.trim()))) {
+    return [
+      "Supervisor runs the full acceptance contract after exit. The shared heavy.ps1 queue is outside your sandbox.",
+      "Do not launch it or the acceptance CLI yourself. Report acceptance as pending, not passed. Report any separate checks you actually ran.",
+      ...commands.map(check => `- ${typeof check === "string" ? check : JSON.stringify(check)}`)
+    ].join("\n");
+  }
+  const cli = workerCliCommands(platform).acceptance;
+  const runner = platform === "win32"
+    ? `Run ${cli} directly in PowerShell, not WSL or cmd. Verify JSON passed=true and actual checks; empty output is not success. If blocked, report the error; do not retry through another shell.`
+    : `Run ${cli} to execute this exact contract through the supervisor's non-interactive Bash with errexit and pipefail. Do not retype the commands in zsh; the interactive shell is not the acceptance shell.`;
   if (resume) {
     return ["Acceptance is unchanged.", runner, `Commands: ${commands.map((check) => typeof check === "string" ? check : JSON.stringify(check)).join(" ; ")}`].join("\n");
   }

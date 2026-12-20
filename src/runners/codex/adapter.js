@@ -1,4 +1,5 @@
 import { runSync, spawnProcess } from "../../infra/process.js";
+import { desktopOnlyKeys, standaloneCodexEnv } from "./standalone-env.js";
 import { defaultBinDirs, findBinaryPath, resolveCommand, shimMessage } from "../../infra/bin-resolver.js";
 import { workerReportSchemaPath } from "../../domain/worker-report.js";
 import { chunksFor } from "./chat-chunks.js";
@@ -104,9 +105,13 @@ export class CodexRunnerAdapter {
     const normalized = target.cmd.replace(/\\/g, "/");
     const native = CODEX_NPM_ENTRY.native.find((entry) => normalized.toLowerCase().endsWith(`/${entry.toLowerCase()}`));
     const packageRoot = native ? target.cmd.slice(0, -(native.length + 1)) : null;
-    return { cmd: target.cmd, prefixArgs: target.prefixArgs, ...(packageRoot ? { env: {
+    const env = packageRoot ? {
       CODEX_MANAGED_BY_NPM: "1", CODEX_MANAGED_PACKAGE_ROOT: packageRoot
-    } } : {}) };
+    } : {};
+    // The detached host merges target.env last. Node omits undefined entries
+    // from the child process, without changing the desktop or host environment.
+    for (const key of desktopOnlyKeys(this.env, target.prefixArgs[0] ?? target.cmd)) env[key] = undefined;
+    return { cmd: target.cmd, prefixArgs: target.prefixArgs, ...(Object.keys(env).length ? { env } : {}) };
   }
 
   capabilityPreflight(target = this.resolveTarget()) {
@@ -155,8 +160,9 @@ export class CodexRunnerAdapter {
     return args;
   }
 
-  start(target, args, options) {
-    return spawnProcess(target.cmd, [...target.prefixArgs, ...args], options);
+  start(target, args, options = {}) {
+    const env = standaloneCodexEnv(options.env ?? process.env, target.prefixArgs[0] ?? target.cmd);
+    return spawnProcess(target.cmd, [...target.prefixArgs, ...args], { ...options, env });
   }
 
   parseEvent(task, event) {

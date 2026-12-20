@@ -21,7 +21,7 @@ function uniqueSorted(values) {
   return [...new Set((values ?? []).map((value) => String(value)))].sort();
 }
 
-const POWERSHELL_WRAPPED = /^"?(?:[^"\s]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"?(?:\s+-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+))*\s+-(?:Command|c)\s+([\s\S]+)$/i;
+const POWERSHELL_WRAPPED = /^(?:"(?:[^"\r\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?"|(?:[^"\s]*[\\/])?(?:powershell|pwsh)(?:\.exe)?)(?:\s+-(?:NoProfile|NoLogo|NonInteractive|ExecutionPolicy\s+\S+))*\s+-(?:Command|c)\s+([\s\S]+)$/i;
 
 function unwrapPowerShell(body) {
   const text = body.trim();
