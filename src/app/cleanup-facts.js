@@ -6,12 +6,12 @@ import { gitSucceedsAsync, runGitAsync } from "../infra/git.js";
 import { worktreesDir } from "../infra/paths.js";
 import { isGroupAlive, isPidAlive } from "../infra/store/tasks.js";
 import { parsePorcelainLine, resolveWorktreeBase, workspaceSetupIgnorePaths, worktreeRef } from "../infra/worktree.js";
-import { lstat, realpath } from "node:fs/promises";
-import { resolve } from "node:path";
+import { lstat, realpath, readFile } from "node:fs/promises";
+import { resolve, dirname, join } from "node:path";
 
 // Raw output: porcelain status lines start with a significant space, and a
 // quoted path would never match a setup path. Callers trim single values.
-const git = (cwd, args) => runGitAsync(cwd, args, { timeout: 15000, noOptionalLocks: true, rawPaths: true, trim: false });
+const git = (cwd, args) => runGitAsync(cwd, args, { timeout: 15000, noOptionalLocks: true, rawPaths: true, trim: false, maxBuffer: 64 * 1024 * 1024 });
 const lines = (text) => text.split("\n").filter(Boolean);
 
 function activeReason(task) {
@@ -38,11 +38,14 @@ async function identityProblem(task) {
     if (await realpath(path) !== await realpath(managed)) return "worktree realpath is unexpected";
     const branch = (await git(path, ["symbolic-ref", "--short", "HEAD"])).trim();
     if (branch !== branchOf(task)) return "worktree branch ownership is unexpected";
-    const registered = (await git(task.project_root, ["worktree", "list", "--porcelain", "-z"])).split("\0").filter((line) => line.startsWith("worktree "));
-    const own = await realpath(path);
-    for (const line of registered) {
-      // A registration whose directory someone deleted has no realpath; it is not ours either way.
-      if (await realpath(line.slice(9)).catch(() => null) === own) return null;
+    // Verify this registration directly. Listing every worktree is quadratic
+    // across cleanup batches and can exceed both timeout and output limits.
+    const admin = await realpath((await git(path, ["rev-parse", "--absolute-git-dir"])).trim());
+    const common = await realpath((await git(task.project_root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])).trim());
+    const registry = await realpath(join(common, "worktrees"));
+    if (dirname(admin) === registry) {
+      const backlink = (await readFile(join(admin, "gitdir"), "utf8")).trim();
+      if (await realpath(backlink).catch(() => null) === await realpath(join(path, ".git"))) return null;
     }
     return "git worktree registration is missing";
   } catch (error) {

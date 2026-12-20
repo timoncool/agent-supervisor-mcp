@@ -1,15 +1,19 @@
 import { runIsOver, TERMINAL_STATUSES } from "../../domain/status.js";
 import { parseWorkerReportForRun } from "../../domain/worker-report.js";
-import { decodeJson, openDb, runIdFor } from "./db.js";
+import { decodeJson, ensureFilesystem, openDb, runIdFor } from "./db.js";
 import { appendTaskEvent, completeRunRecord, readTaskEvents } from "./events.js";
-import { isPidAlive, neverStarted, readActiveTasks, readTasks, rowToTask, writeTask } from "./tasks.js";
+import { isPidAlive, neverStarted, readActiveTasks, rowToTask, writeTask } from "./tasks.js";
 import { createHash } from "node:crypto";
 
 // A terminal row whose acceptance run was cut short: the MCP process that
 // was running the checks is gone. Left alone it would read as "running"
 // forever and land would treat it as never run.
 async function reconcileInterruptedAcceptance() {
-  const tasks = await readTasks();
+  const tasks = openDb().prepare(`
+    SELECT * FROM tasks
+    WHERE status IN ('completed','failed','cancelled','lost','timed_out')
+      AND json_extract(acceptance_results, '$.status') = 'running'
+  `).all().map(rowToTask);
   const interrupted = tasks.filter((task) =>
     TERMINAL_STATUSES.has(task.status)
     && task.acceptance_results?.status === "running"
@@ -126,13 +130,17 @@ async function recoverTerminalTurn(task) {
 }
 
 export async function reconcileDetachedActiveTasks() {
+  await ensureFilesystem();
   await reconcileInterruptedAcceptance();
   const terminalCandidates = openDb().prepare(`
     SELECT * FROM tasks
     WHERE status IN ('completed','lost') AND exit_code IS NULL AND started_at IS NOT NULL
   `).all().map(rowToTask);
   for (const task of terminalCandidates) await recoverTerminalTurn(task);
-  const incomplete = (await readTasks()).filter((task) =>
+  const incomplete = openDb().prepare(`
+    SELECT * FROM tasks
+    WHERE status IN ('completed','failed') AND exit_code IS NULL AND started_at IS NOT NULL
+  `).all().map(rowToTask).filter((task) =>
     ["completed", "failed"].includes(task.status) && task.exit_code == null && task.started_at
     && !isPidAlive(task.pid) && !isPidAlive(task.run_host_pid)
     && (!task.acceptance_results || ["interrupted", "cancelled"].includes(task.acceptance_results.status))

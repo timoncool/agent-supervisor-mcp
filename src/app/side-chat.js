@@ -33,6 +33,8 @@ import { endStream, sseHead, writeChunk } from "./sse.js";
 import { randomUUID } from "node:crypto";
 
 const TURN_TIMEOUT_MS = 10 * 60 * 1000;
+// How long a stopped turn gets to exit on SIGTERM before it is killed.
+export const STOP_GRACE_MS = 5000;
 
 // What a side question is, said to the fork every time. Without it the fork
 // treats the question as a new task: one real fork spent its whole turn
@@ -157,7 +159,7 @@ async function openLiveTurn(task, text, child) {
   const turnId = `turn-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const startedAt = new Date().toISOString();
   const state = { toolsSeen: new Set(), completed: false, failed: false, usage: null };
-  const live = { turnId, child, chunks: [], watchers: new Set(), startedAt, question: text, state, stderr: "", stoppedBy: null, persistTimer: null,
+  const live = { turnId, child, chunks: [], watchers: new Set(), startedAt, question: text, state, stderr: "", stoppedBy: null, persistTimer: null, killTimer: null,
     chunksFor: runnerOf(task).sideChat.chunksFor };
   const persistSoon = () => {
     if (live.persistTimer) return;
@@ -172,8 +174,12 @@ async function openLiveTurn(task, text, child) {
     persistSoon();
   };
   live.stop = (reason) => {
+    // An exited child is not signalled: on Windows its pid may already be reused.
+    if (child.exitCode !== null || child.signalCode !== null) return;
     live.stoppedBy = reason;
     runnerOf(task).cancelChild(child);
+    // A child that outlives SIGTERM is killed, so a stop always ends the turn.
+    live.killTimer ??= setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }, STOP_GRACE_MS);
   };
   running.set(task.id, live);
   await insertSideTurn({ id: turnId, task_id: task.id, question: text, status: "running", chunks: [], started_at: startedAt });
@@ -216,6 +222,9 @@ function sideTurnOutcome(live, code, signal) {
   if (live.stoppedBy === "timeout") {
     return { status: "timed_out", error: `the side turn ran past ${TURN_TIMEOUT_MS / 60000} minutes and was stopped`, announce: true };
   }
+  if (live.stoppedBy === "budget") {
+    return { status: "timed_out", error: "no answer within the ask's timeout_ms, and the caller could not leave the turn running", announce: true };
+  }
   if (live.stoppedBy) return { status: "stopped", error: "stopped", announce: true };
   const tail = live.stderr.trim().split("\n").filter((l) => !l.includes("rmcp::transport")).slice(-3).join("\n");
   const why = signal ? `stopped by ${signal}` : `codex exited with code ${code}`;
@@ -224,6 +233,7 @@ function sideTurnOutcome(live, code, signal) {
 
 async function settleSideTurn(live, taskId, code, signal) {
   if (live.persistTimer) clearTimeout(live.persistTimer);
+  clearTimeout(live.killTimer);
   const { status, error, announce } = sideTurnOutcome(live, code, signal);
   if (announce) live.broadcast({ type: "error", errorText: error });
   live.broadcast({ type: "finish" });
@@ -251,8 +261,9 @@ export async function requireSideChat(task) {
 }
 
 // Start a turn. `res` (optional) becomes the first watcher. Resolves when the
-// turn has ended, however it ended.
-export async function runSideTurn({ task, text, res = null, fresh = false }) {
+// turn has ended, however it ended. Aborting `stop` stops the turn with the
+// abort reason, whether it fires before the child is up or after.
+export async function runSideTurn({ task, text, res = null, fresh = false, stop = null }) {
   await sweepOnce();
   const runner = await requireSideChat(task);
   if (!task.thread_id) throw Object.assign(new Error("this worker recorded no thread_id, so there is no thread to fork"), { code: "no_thread" });
@@ -263,8 +274,11 @@ export async function runSideTurn({ task, text, res = null, fresh = false }) {
   const { session, refreshed } = await prepareSideSession(task, { fresh });
   // The fork reads the worker's files; a cleaned-up worktree comes back from its branch.
   await ensureTaskWorktree(task);
+  if (stop?.aborted) throw Object.assign(new Error(`the side turn was stopped (${stop.reason}) before it started`), { code: "cancelled" });
   const child = startSideChild(target, task, session);
   const live = await openLiveTurn(task, text, child);
+  if (stop?.aborted) live.stop(stop.reason);
+  else stop?.addEventListener("abort", () => live.stop(stop.reason), { once: true });
   if (res) {
     sseHead(res);
     live.watchers.add(res);
@@ -277,7 +291,10 @@ export async function runSideTurn({ task, text, res = null, fresh = false }) {
   child.stdin.end(sideQuestionText(text));
 
   return new Promise((resolve) => {
+    let settled = false;
     const finish = async (code, signal) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       const status = await settleSideTurn(live, task.id, code, signal);
       resolve({ status, turnId: live.turnId, forkThreadId: session.fork_thread_id, refreshed });
@@ -287,6 +304,8 @@ export async function runSideTurn({ task, text, res = null, fresh = false }) {
       finish(-1, null);
     });
     child.on("exit", finish);
+    // An exit while the turn row was written is not seen above; close still comes.
+    child.once("close", () => finish(child.exitCode ?? -1, child.signalCode));
   });
 }
 
@@ -310,29 +329,39 @@ export async function latestSideTurn(taskId) {
 // Ask the worker a question on the side, without touching its own thread,
 // and wait up to `timeoutMs` for the answer. A turn that outlives the budget
 // keeps running in this process; the caller reads it back with latestSideTurn.
-export async function askWorker({ task, question, timeoutMs = 110000, fresh = false }) {
+// A caller whose process ends with the call (the CLI) passes keepRunning:
+// false. Its turn is stopped when the budget runs out or `signal` aborts, and
+// the call returns once the turn has settled, so the row says how it ended.
+export async function askWorker({ task, question, timeoutMs = 110000, fresh = false, keepRunning = true, signal = null }) {
   // Decided here, before the race, so a turn that outruns the budget still
   // reports whether the fork was taken anew.
   await requireSideChat(task);
   const { refreshed } = await prepareSideSession(task, { fresh });
-  const turn = runSideTurn({ task, text: question });
-  // runSideTurn throws synchronously-ish (rejected promise) for no_thread,
-  // busy and codex_missing before anything starts; surface those as-is.
+  const stop = new AbortController();
+  const turn = runSideTurn({ task, text: question, stop: stop.signal });
   let timer;
+  let cancel;
   const budget = new Promise((resolve) => {
-    timer = setTimeout(() => resolve({ timedOut: true }), timeoutMs);
+    timer = setTimeout(() => resolve({ ended: "budget" }), timeoutMs);
+    cancel = () => resolve({ ended: "cancelled" });
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener("abort", cancel, { once: true });
   });
   try {
-    const outcome = await Promise.race([turn.then((r) => ({ timedOut: false, ...r })), budget]);
-    if (!outcome.timedOut) {
-      const state = await latestSideTurn(task.id);
-      return { ...state, timed_out: false, refreshed };
+    const outcome = await Promise.race([turn.then(() => ({ ended: "settled" })), budget]);
+    if (outcome.ended !== "settled" && keepRunning) turn.catch(() => {});
+    if (outcome.ended !== "settled" && !keepRunning) {
+      stop.abort(outcome.ended);
+      // A refusal before the turn started (no_thread, busy, codex_missing, cancelled) reaches the caller.
+      await turn;
     }
-    turn.catch(() => {});
     const state = await latestSideTurn(task.id);
-    return { ...state, timed_out: true, refreshed };
+    // A stopped turn has settled, so a completed row is this turn's answer. A
+    // turn left running may not have its row yet: the latest is then an older one.
+    return { ...state, timed_out: outcome.ended === "budget" && (keepRunning || state.turn?.status !== "completed"), refreshed };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
   }
 }
 

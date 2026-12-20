@@ -72,10 +72,12 @@ test("create_goal cannot invent or override the dispatcher's token budget", () =
   }, { ...policy, ...overrides });
 
   assert.equal(goal({}).allow, true, "omitting the budget is the unlimited shape");
-  for (const token_budget of [0, 1, null, "24000"]) {
+  // Codex stores null as no budget; a schema with the field required sends it.
+  assert.equal(goal({ token_budget: null }).allow, true, "null is the unlimited shape when the field is required");
+  for (const token_budget of [0, 1, "24000"]) {
     const denied = goal({ token_budget });
     assert.equal(denied.allow, false, `the model may not choose token_budget=${JSON.stringify(token_budget)}`);
-    assert.match(denied.reason, /omit token_budget entirely/);
+    assert.match(denied.reason, /omit token_budget or pass null/);
   }
 
   assert.equal(goal({ token_budget: 24000 }, { goalTokenBudget: 24000 }).allow, true);

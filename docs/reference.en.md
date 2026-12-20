@@ -10,7 +10,9 @@ agent-supervisor <tool> [--args '<json>' | --args-file <path>]
 
 The CLI uses the same tools and arguments as MCP, starting a new process with fresh code for each call. `--args` supplies JSON directly; `--args-file` reads JSON from a file. With neither, the arguments are an empty object. The tool's response text (JSON) is written unchanged to stdout with a trailing newline.
 
-Exit code `0` means success, `1` means the tool response has `isError`, and `2` means an unknown tool (`unknown_tool`) or invalid arguments (`invalid_arguments`, including JSON parsing or schema validation failures). With no arguments or `--help` alone, the CLI lists tools and descriptions; `agent-supervisor <tool> --help` shows that tool's description and argument keys.
+Exit code `0` means success, `1` means the tool response has `isError`, and `2` means an unknown tool (`unknown_tool`) or invalid arguments (`invalid_arguments`, including JSON parsing or schema validation failures). Those two refusals are written to stderr, so stdout only ever holds a tool's response. With no arguments or `--help` alone, the CLI lists tools and descriptions; `agent-supervisor <tool> --help` shows that tool's description and argument keys.
+
+The first Ctrl+C asks the tool to stop: `wait_workers` returns with `termination_reason: "client_cancelled"`, `ask_worker` stops its side turn and returns it as `stopped`; other tools finish what they started. A second Ctrl+C exits at once with code `130`. SIGTERM asks the same way and exits with `143` if the call has not returned within 7 seconds. A side turn cannot outlive the CLI process, so an `ask_worker` whose `timeout_ms` runs out stops the turn (status `timed_out`) instead of leaving it to be read later as it does over MCP.
 
 ## Tools
 
@@ -27,15 +29,18 @@ Fifteen by default; three more are registered only with `AGENT_SUPERVISOR_TOOLS=
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | Reads one worker. `include` takes `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`; none gives a one-paragraph summary, one gives that part, several give an object keyed by part |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | What the worker actually changed. The file index with hunk counts by default; a file's patch paged by `file` + `hunk` / `cursor` |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | A side question. The thread is forked into a read-only session with no network and no MCP tools; the worker is untouched |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | Cherry-picks the worker's commits onto the branch checked out where it was dispatched. `commit_message` first commits its uncommitted edits as one commit |
+| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | Cherry-picks the worker's commits onto the branch checked out where it was dispatched. `commit_message` first commits its uncommitted edits as one commit. Direct landing returns `acceptance_stale` if acceptance passed on an older base than the target; rerun it with `resume_worker` and `rebase_onto: "HEAD"`, or bypass it with `ignore_acceptance` |
 | `verify_push` | `task_id`, `remote`, `branch` | Fetches a remote branch and proves the landed commit is reachable. It verifies; it never pushes |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`: each worktree's verdict and reason; `apply`: remove the selected SAFE items now; `history`: what was removed |
 | `find_works` | `session_id`, `query`, `limit` | Every worker of a session, or a substring search over titles, goals, prompts and last messages |
 | `describe_session` | `session_id`, `title`, `note`, `objective`, `default_acceptance`, `approval_state`, `expected_revision` | Records a batch's title, objective, default acceptance and approval state |
-| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | Records a lead decision as a `lead.<kind>` task event. `kind` is `review_ok` / `rework` / `fable` / `manual_fix` / `note`; `text` is optional and at most 2000 characters. If acceptance failed or did not run, `review_ok` requires an `acceptance_waived` reason (10–500 characters), which is stored in the event |
+| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | Records the lead's `review_ok`, `rework`, `escalated` / `fable`, `manual_fix` or `note` as a `lead.<kind>` event carrying the worker's `run`; `review_ok` returns `worker_not_settled` while the worker or its acceptance is still running, and `acceptance_not_passed` unless acceptance passed or `acceptance_waived` gives a 10–500 character reason |
 | `facts` (opt-in) | `action`, `task_id`, `fact_id`, `query`, `limit`, `cursor`, `scope`, `watched_paths`, `expires_at`, `reason` | `search` / `get` read verified facts; `promote` turns a candidate into a verified fact; `revoke` withdraws one |
 | `review` (opt-in) | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` dispatches a read-only, offline verifier; `record` / `resolve` / `get` store the verdict, store how it was closed, read the trail |
 | `get_artifact` (opt-in) | `artifact_id`, `max_chars` | Reads one stored evidence artifact |
+
+- `model`: For the Codex runner, `<provider>/<model>` selects a `model_providers` entry in the worker's Codex config. If `<CODEX_HOME>/catalogs/<provider>.json` exists, the runner passes it as `model_catalog_json` for that provider only.
+- `reasoning_effort`: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. The Claude runner sends `low` for `minimal`.
 
 The grouped arguments:
 
@@ -79,7 +84,7 @@ Plain-text reports from schema-free resumes remain candidate facts even after ac
 
 Chain landing skips commits proven present on the target and ancestors with no changes; `ignore_acceptance` and `allow_outside_owned` apply only to the named leaf, not to its ancestors.
 
-When dispatch omits `goal.token_budget`, the worker must omit `token_budget` entirely. The runtime guard rejects `0`, `1`, `null` and any invented value. If a budget is supplied explicitly, the worker must use that exact positive integer.
+When dispatch omits `goal.token_budget`, the worker omits `token_budget` or passes `null`, which Codex stores as no budget. The runtime guard rejects `0`, `1` and any other number the worker makes up. If a budget is supplied explicitly, the worker must use that exact positive integer.
 
 Acceptance commands receive `AGENT_SUPERVISOR_TASK_ID`, `AGENT_SUPERVISOR_BASE_COMMIT` and `AGENT_SUPERVISOR_RUN`: the current task, run base and run number, refreshed after rebase/resume.
 
@@ -105,7 +110,7 @@ The guard relaxes by workspace shape: a `git_worktree` editor with non-empty `ow
 
 After reconciliation, poll_workers atomically resumes a dead first lost/no_work/invalid_report run once and returns recovery receipts (an invalid report only re-asks for the bare JSON; it does not redo the work). If the current run has a durable `turn.completed` and only its run host failed to record the exit code, the task is recovered as completed with report and attention evidence preserved instead of being marked lost. Two consecutive no-output/no-command runs with the same fingerprint become `two_stall` and `needs_attention`, never another blind retry; approval, authentication, permission and quota waits are not retried. Final reports use JSON result/verification/not_done. Parsing safely normalizes a single string field into string[] and one missing closing `]`/`}`; fabricated shapes still fail. The report is a summary: invalid_report preserves the completed lifecycle and attention, does not override the same run's acceptance or reviewed diff, and an explicit landing remains possible. Existing history is labelled legacy_text.
 
-context declares up to 20 absolute file paths with optional sha256, within a combined 6000-character budget with contracts; each file is at most 5 MB. Dispatch pins actual hashes and resume refuses drift unless new context is explicitly supplied. Handoffs are limited to 1800 characters/16 lines with a truncation marker; complete contracts and refs remain separate, and inputs grant no write permission.
+context declares up to 20 absolute file paths with optional sha256, within a combined 6000-character budget with contracts; each file is at most 5 MB. Dispatch pins actual hashes and resume refuses drift unless new context is explicitly supplied. On the first run the files' contents go into the worker prompt in full, ahead of the task, up to 120,000 characters in total; a file that does not fit or cannot be read is named there for the worker to read itself. A plain resume does not repeat them; a resume that supplies new context puts the new contents in. Handoffs are limited to 1800 characters/16 lines with a truncation marker; complete contracts and refs remain separate, and inputs grant no write permission.
 
 Declare workspace.external_outputs:[{path,sha256?}] and acceptance for shared writes. Targets are absolute file paths, at most 1 MB each. Current-run before/after hashes and bounded content appear in result/diff as shared_file_already_written_not_cherry_pick; land cannot integrate external files. Targets participate in ownership conflict checks and hook policy; the dispatcher is responsible for validation script side effects.
 
@@ -168,7 +173,6 @@ A terminal state lands in two steps: `turn.completed` sets `completed`, the proc
 | `data/supervisor.sqlite` | `tasks` (one row per work), `task_events`, `sessions`, `side_sessions` / `side_turns` (side chat) |
 | `data/crash.log` | Uncaught errors of the MCP server, a run host or the board, one JSON line each. Read it first when every tool call suddenly answers `Connection closed` |
 | `data/runs/<taskId>.jsonl` | Raw `codex --json` output. An event over 2 KB (mostly command output) is whole only here, with a clipped copy in `task_events`; `get_worker` with `events` and no `max_chars` reads the full body back from this file, and returns the clipped copy marked `supervisor_clipped.missing` when the file is gone |
-| `data/update-check.json`, `auto-update.json` | Update check and background update records |
 | `worktrees/<taskId>/` | The worker's Git worktree |
 
 `changed_files` is the worktree's real diff, so shell edits and the worker's own commits are both visible. Non-ASCII file names come back as written. Databases from older versions migrate on first open.
@@ -182,17 +186,11 @@ A terminal state lands in two steps: `turn.completed` sets `completed`, the proc
 | `CODEX_BIN` | `codex` | Path to the Codex CLI. The Windows `.cmd` shim is bypassed |
 | `CLAUDE_BIN` | `claude` | Path to Claude Code, for workers with `runner: "claude"` |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | none | A runner file to load for `runner: "<name>"`. See [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | unset | `1` allows loading the npm package `agent-supervisor-runner-<name>` when no runner file is specified |
 | `GIT_BIN` | `git` | Path to git |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | Board address |
-| `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | unset | `1` disables the update check |
-| `AGENT_SUPERVISOR_REGISTRY` | `https://registry.npmjs.org` | Registry for the update check and the auto-update |
-| `AGENT_SUPERVISOR_UPDATE_TIMEOUT_MS` | `4000` | How long to wait for the registry |
-| `AGENT_SUPERVISOR_NO_AUTO_UPDATE` | unset | `1` turns off background updates and only notifies |
 | `AGENT_SUPERVISOR_NO_AUTO_CLEANUP` | unset | `1` turns off automatic worktree cleanup; `cleanup` still works |
 | `AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS` | `7` | Days unlanded work is kept after its worker finished; `0` keeps nothing |
-| `AGENT_SUPERVISOR_SKIP_SKILL_SYNC` | unset | `1` turns the skill sync at server start off |
-| `AGENT_SUPERVISOR_SKIP_SETUP` | unset | `1` skips the `postinstall` setup |
-| `AGENT_SUPERVISOR_NPM` | unset | npm for the auto-update; default is the one shipped with the running node |
 | `AGENT_SUPERVISOR_HANDOFF_TOKEN_THRESHOLD` | `300000` | Native-goal token count that marks a worker `handoff_recommended`; `0` disables the warning |
 
 GUI clients (Claude Desktop, Cursor, Windsurf) are not automatic registration targets of this installer: add this to their MCP config file, and since their `PATH` often lacks `codex`, give `CODEX_BIN` explicitly:
@@ -216,8 +214,6 @@ GUI clients (Claude Desktop, Cursor, Windsurf) are not automatic registration ta
 - Besides `PATH`, `%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\Volta\bin` and `%ProgramFiles%\nodejs` are probed.
 
 
-## Updating
+## Updating this Windows fork
 
-Nothing to do by hand. At start the server asks the registry in the background; a newer version is installed by a detached `npm i -g` into the same global path, the running session is untouched and the next session starts on it. Only a copy that `npm i -g` installed is touched; a git checkout or an `npx` copy is left alone. The skill does the same: every start copies it into the existing skill directories, backing up an edited file as `SKILL.md.bak-<timestamp>`.
-
-When the install fails (a global directory that needs sudo) the `update` field says why and `npm install -g agent-supervisor-mcp@latest` by hand still works. Versions up to 0.6.1 only notify; upgrade by hand once and it is automatic from then on. After changing Node versions/install prefixes, setup repairs old package-generated paths and verifies command/args through client read-back. Custom, disabled and project registrations are preserved with a repair warning. To run the setup again: `agent-supervisor-setup` (`--skill-only` / `--mcp-only` / `--dry-run`). Manual registration failures exit nonzero; automatic installs warn without failing npm. A skill write failure does not prevent MCP registration. Set `CLAUDE_BIN` / `CODEX_BIN` for off-PATH CLIs. Skill locations follow `CLAUDE_CONFIG_DIR` / `CODEX_HOME`.
+Update the Git checkout after reviewing local changes, then rebuild the board and restart clients. No automatic npm replacement, postinstall registration or startup skill sync. Set SUPERVISOR_WORKTREES_DIR to relocate managed worktrees without moving the database. The optional studio batch adapter is described in [studio-wave.md](studio-wave.md).

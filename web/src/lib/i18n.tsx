@@ -8,11 +8,15 @@ export type Msg = string | ((p: Params) => string);
 export type Messages = Record<string, Msg>;
 
 // One dictionary module per area of the board (web/src/i18n/<area>.ts). English
-// is the reference shape: ru and zh must carry exactly the same keys.
-export type Dictionary<M extends Messages> = { en: M; ru: { [K in keyof M]: Msg }; zh: { [K in keyof M]: Msg } };
+// is the reference shape: ru and zh carry exactly the same keys, and a key that
+// takes parameters in English must take them in every language.
+type Translation<M extends Messages> = { [K in keyof M]: M[K] extends string ? string : (p: Params) => string };
+export type Dictionary<M extends Messages> = { en: M; ru: Translation<M>; zh: Translation<M> };
 
-export function defineMessages<M extends Messages>(dict: Dictionary<M>): Dictionary<M> {
-  return dict;
+// Two calls so the shape comes from English alone: defineMessages({ en })({ ru, zh }).
+// Inferred from all three at once, a parameterised entry widens every key.
+export function defineMessages<M extends Messages>({ en }: { en: M }): (rest: { ru: Translation<M>; zh: Translation<M> }) => Dictionary<M> {
+  return ({ ru, zh }) => ({ en, ru, zh });
 }
 
 const STORAGE_KEY = "csv.lang";
@@ -42,8 +46,11 @@ export function currentLang(): Lang {
   return current;
 }
 
+// A key the board has no entry for (a status or phase from a newer server)
+// falls back to English, then to the key itself, never to a blank.
 export function tr<M extends Messages>(dict: Dictionary<M>, key: keyof M & string, params: Params = {}, lang: Lang = current): string {
-  const msg = dict[lang][key];
+  const msg: Msg | undefined = dict[lang][key] ?? dict.en[key];
+  if (msg === undefined) return key;
   return typeof msg === "function" ? msg(params) : msg;
 }
 
@@ -63,12 +70,29 @@ const LangContext = createContext<LangState>({ lang: current, setLang: () => {} 
 // The tree remounts on a language change, so the control that made the change
 // is a new node: focus is handed back to it by id.
 let refocusAfterChange = false;
+
+// True from setLang until the remounted tree has committed.
+let switchingLang = false;
+
+// Mirrors a view's value into `store` so the remount a language change causes
+// can read it back (useState(() => store.get(key))). Any other unmount drops
+// it. The mirror effect also re-adds the value after the simulated unmount
+// StrictMode performs in development.
+export function useKeptAcrossLangSwitch<T>(store: Map<string, T>, key: string, value: T | undefined): void {
+  useEffect(() => {
+    if (value === undefined) store.delete(key);
+    else store.set(key, value);
+  }, [store, key, value]);
+  useEffect(() => () => {
+    if (!switchingLang) store.delete(key);
+  }, [store, key]);
+}
 export const LANG_TRIGGER_ID = "lang-select-trigger";
 
 export function LangProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(current);
   const setLang = useCallback((next: Lang, options: { refocus?: boolean } = {}) => {
-    if (next === current) return;
+    if (next !== current) switchingLang = true;
     current = next;
     try {
       localStorage.setItem(STORAGE_KEY, next);
@@ -79,6 +103,8 @@ export function LangProvider({ children }: { children: ReactNode }) {
     setLangState(next);
   }, []);
   useEffect(() => {
+    // Passive effects run after the old tree's unmount cleanups: the switch is over.
+    switchingLang = false;
     document.documentElement.lang = lang === "zh" ? "zh-CN" : lang;
     if (refocusAfterChange) {
       refocusAfterChange = false;

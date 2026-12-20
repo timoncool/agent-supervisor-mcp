@@ -124,8 +124,11 @@ export function evaluateToolUse(event, policy) {
       ? input.token_budget
       : undefined;
     if (configured === null) {
-      if (supplied !== undefined) {
-        return deny("the dispatcher did not set a goal token budget; omit token_budget entirely (0, 1, and null are not unlimited)");
+      // Codex stores a null token_budget as no budget, the same as omitting
+      // it, and a tool schema that marks the field required leaves the model
+      // nothing else to send. Any number is a budget the model made up.
+      if (supplied !== undefined && supplied !== null) {
+        return deny("the dispatcher did not set a goal token budget; omit token_budget or pass null (0 and 1 are budgets, not unlimited)");
       }
       return { allow: true, reason: "goal created without a token budget" };
     }

@@ -44,9 +44,12 @@ async function spawnAndAwaitStart(target, args, options) {
 
 // Everything the handlers of one run share. `live` is the task row as last
 // written; the chains serialize row writes and event handling.
-function openRun({ record, child, outputSchema, logPath, before, now }) {
+function openRun({ record, child, outputSchema, logPath, before, now, previousDelivered = null }) {
   return {
     record, child, outputSchema, logPath, ...before,
+    // delivered_hash as it was before this run, put back if the prompt never
+    // reaches the worker (noteStdinFailure).
+    previousDelivered,
     priorAttemptFingerprint: record.run_evidence?.attempt_fingerprint ?? null,
     reportOnlyRecovery: record.attention_reason === "invalid_report",
     live: startingRow(record, child, outputSchema, now),
@@ -63,6 +66,8 @@ function openRun({ record, child, outputSchema, logPath, before, now }) {
 function noteStdinFailure(run, error) {
   return persist(run, {
     ...run.live,
+    // The prompt, and any context files in it, never reached the worker.
+    input_context: run.live.input_context ? { ...run.live.input_context, delivered_hash: run.previousDelivered } : run.live.input_context,
     error: run.live.error ?? `stdin write failed: ${error.message}`,
     updated_at: new Date().toISOString()
   });
@@ -82,7 +87,7 @@ async function noteFinalizeFailure(run, error) {
   await persist(run, { ...base, error: base.error ?? `supervisor could not finish recording this run: ${error.message}`, updated_at: new Date().toISOString() });
 }
 
-export async function trackRunInHost({ record, args, prompt, logPath, spawnOptions = {}, outputSchema = true }) {
+export async function trackRunInHost({ record, args, prompt, logPath, spawnOptions = {}, outputSchema = true, deliveredHash = null }) {
   // The run host is its own process: a third-party runner is loaded here again.
   const capability = await (await loadRunner(record.worker)).capabilityPreflight();
   if (!capability.ok) return failedStart(record, capability.error);
@@ -104,7 +109,10 @@ export async function trackRunInHost({ record, args, prompt, logPath, spawnOptio
   if (spawnError) return failedStart(record, `failed to spawn ${target.cmd}: ${spawnError.message}`);
 
   const now = new Date().toISOString();
-  const run = openRun({ record, child, outputSchema, logPath, before, now });
+  // The worker is up and about to read the prompt: only now do the inlined
+  // context files count as given to this thread.
+  const started = deliveredHash ? { ...record, input_context: { ...record.input_context, delivered_hash: deliveredHash } } : record;
+  const run = openRun({ record: started, child, outputSchema, logPath, before, now, previousDelivered: record.input_context?.delivered_hash ?? null });
   processes.set(record.id, child);
   run.quotaWatch = watchQuota(run, now);
   await persist(run, run.live);

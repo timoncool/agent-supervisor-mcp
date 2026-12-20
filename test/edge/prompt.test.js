@@ -4,8 +4,8 @@ import { buildAcceptanceBlock, buildGoalPreamble, buildGuardPreamble } from "../
 
 test("a worker may not invent a goal token budget", () => {
   const withoutBudget = buildGoalPreamble({ objective: "finish the gate" });
-  assert.match(withoutBudget, /Omit the token_budget field entirely/);
-  assert.match(withoutBudget, /including 0, 1, or null, is denied/);
+  assert.match(withoutBudget, /Omit token_budget, or pass null/);
+  assert.match(withoutBudget, /any number, including 0 or 1, is denied/);
   assert.doesNotMatch(withoutBudget, /token_budget \d+/);
 });
 

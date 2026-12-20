@@ -67,7 +67,9 @@ A runner whose events are in this vocabulary can use the shared reducer for `par
 
 ## Loading a runner that is not built in
 
-Only by file: set `AGENT_SUPERVISOR_RUNNER_<NAME>` to its path and pass `runner: "<name>"`. Nothing is loaded by npm package name, so no installed package can run its code by being asked for as a runner; without the variable the call fails with `runner_unknown`.
+To load a file, set `AGENT_SUPERVISOR_RUNNER_<NAME>` to its path and pass `runner: "<name>"`. If no file is specified, the supervisor loads the installed npm package `agent-supervisor-runner-<name>` only when `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES=1`; otherwise the call fails with `runner_unknown`.
+
+Package loading is off by default so an installed package cannot run its code just because its runner name was requested.
 
 The module exports the object as `runner` or as its default export, and its `name` must be the name it was asked for by.
 

@@ -175,7 +175,7 @@ export function App() {
       >
         <AnimatePresence>
           {drawerOpen && route.worker && (
-            <WorkerDrawer key={route.worker} workerId={route.worker} focusClose={overlayWorker} onClose={closeWorker} onOpenWorker={(id) => go(sessionId, id)} />
+            <WorkerDrawer key={route.worker} workerId={route.worker} modal={phoneWorker} focusClose={overlayWorker} onClose={closeWorker} onOpenWorker={(id) => go(sessionId, id)} />
           )}
         </AnimatePresence>
       </div>

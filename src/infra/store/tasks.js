@@ -5,11 +5,12 @@ import { canonicalRemoteForRoot, decodeJson, encodeJson, ensureControlRecords, e
 import { readNativeGoal } from "./runner-readers.js";
 import { TASK_COLUMNS } from "./schema.js";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-export function rowToTask(row) {
+export function rowToTask(row, { hydrateGoal = true } = {}) {
   if (!row) return null;
-  const nativeGoal = readNativeGoal(row.thread_id, row.worker);
+  const nativeGoal = hydrateGoal ? readNativeGoal(row.thread_id, row.worker) : null;
   return {
     ...row,
     workspace_kind: row.workspace_kind ?? "legacy",
@@ -66,9 +67,24 @@ export async function readTasks() {
   return rows.map(rowToTask);
 }
 
+export async function readTaskSummaries() {
+  await ensureFilesystem();
+  const rows = openDb().prepare(`
+    SELECT id, title, status, phase, session_id, thread_id, goal_objective, goal_status, model,
+           sandbox, project_root, cwd, worktree_path, workspace_kind, workspace_metadata, base_commit,
+           owned_paths, depends_on, followup_of, resumed_from, run_count, current_action,
+           last_message, changed_files, landed_at, error, exit_code, pid, created_at, started_at,
+           updated_at, completed_at, worker,
+           json_array_length(commands) AS command_count,
+           json_object('status', json_extract(acceptance_results, '$.status')) AS acceptance_results
+    FROM tasks ORDER BY created_at ASC
+  `).all();
+  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), summary_snapshot: true }));
+}
+
 export async function readActiveTasks() {
-  const tasks = await readTasks();
-  return tasks.filter((task) => ACTIVE_STATUSES.has(task.status));
+  await ensureFilesystem();
+  return openDb().prepare("SELECT * FROM tasks WHERE status IN ('queued','running') ORDER BY created_at ASC").all().map(rowToTask);
 }
 
 // A worker whose process is gone and that never wrote a terminal event is not
@@ -131,7 +147,14 @@ function writeTaskNow(task, { refreshRepo = false, canonicalRemote = undefined }
   return task;
 }
 
+// A home that holds an "allow-overlap" file lets workers of its dispatcher own the same paths: each works in its own
+// worktree and the landing rebase settles overlaps.
+export function overlapAllowed() {
+  return existsSync(join(process.env.SUPERVISOR_HOME || "", "allow-overlap"));
+}
+
 function checkOwnership(taskId, incoming) {
+  if (overlapAllowed()) return;
   const normalized = (value) => process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value;
   const overlaps = (left, right) => {
     const a=normalized(left).replace(/\/$/,""),b=normalized(right).replace(/\/$/,"");

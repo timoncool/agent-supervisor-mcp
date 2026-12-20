@@ -10,7 +10,9 @@ agent-supervisor <tool> [--args '<json>' | --args-file <path>]
 
 CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代码的新进程。`--args` 直接传 JSON，`--args-file` 从指定文件读取 JSON；不传时使用空对象。工具响应的文本（JSON）原样写入 stdout，并附加换行。
 
-退出码 `0` 表示成功，`1` 表示工具响应带 `isError`，`2` 表示未知工具（`unknown_tool`）或参数无效（`invalid_arguments`，包括 JSON 解析或参数校验失败）。不带参数或单独使用 `--help` 会列出工具及描述；`agent-supervisor <tool> --help` 显示该工具的描述和参数键。
+退出码 `0` 表示成功，`1` 表示工具响应带 `isError`，`2` 表示未知工具（`unknown_tool`）或参数无效（`invalid_arguments`，包括 JSON 解析或参数校验失败）。这两种拒绝写到 stderr，stdout 只放工具的响应。不带参数或单独使用 `--help` 会列出工具及描述；`agent-supervisor <tool> --help` 显示该工具的描述和参数键。
+
+第一次 Ctrl+C 让工具停下：`wait_workers` 返回 `termination_reason: "client_cancelled"`，`ask_worker` 停掉旁路 turn 并以 `stopped` 返回；其他工具把已经开始的操作做完。第二次 Ctrl+C 立即退出，退出码 `130`。SIGTERM 同样先让工具停下，7 秒内没返回就以 `143` 退出。旁路 turn 活不过 CLI 进程，所以 `ask_worker` 的 `timeout_ms` 用完时会停掉 turn（状态 `timed_out`），不像 MCP 那样留着以后再读。
 
 ## 工具
 
@@ -27,15 +29,18 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | 读一个 worker。`include` 可选 `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`；不给就是一段话摘要，给一项返回那一项，给多项按项分组 |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | worker 实际改了什么。默认文件索引和 hunk 数，按 `file` + `hunk` / `cursor` 分页读 patch |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | 旁路问一句。线程 fork 成只读会话，没网络、没 MCP 工具，worker 本身不动 |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔 |
+| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔。若验收通过后目标分支已超前于验收所用的基点，直接落地会返回 `acceptance_stale`；用 `resume_worker` 带 `rebase_onto: "HEAD"` 重新验收，或用 `ignore_acceptance` 跳过检查 |
 | `verify_push` | `task_id`, `remote`, `branch` | fetch 远端分支并证明合入的提交已可达。只验证，不 push |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`：每个 worktree 的判定和原因；`apply`：立刻清掉选中的 SAFE 项；`history`：清理记录 |
 | `find_works` | `session_id`, `query`, `limit` | 一个 session 的全部 worker，或在标题、目标、prompt、最后消息里找子串 |
 | `describe_session` | `session_id`, `title`, `note`, `objective`, `default_acceptance`, `approval_state`, `expected_revision` | 给一批活记标题、目标、默认验收和审批状态 |
-| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | 记录主线程决定，在任务事件中追加 `lead.<kind>`。`kind` 为 `review_ok` / `rework` / `fable` / `manual_fix` / `note`；`text` 可省，最多 2000 字符。验收未通过或未运行时，`review_ok` 必须通过 `acceptance_waived` 提供豁免理由（10–500 字符），理由会写入事件 |
+| `note_worker` | `task_id`, `kind`, `text`, `acceptance_waived` | 把主线程的 `review_ok`、`rework`、`escalated` / `fable`、`manual_fix` 或 `note` 记为带 worker `run` 的 `lead.<kind>` 事件；worker 或其验收还在跑时，`review_ok` 返回 `worker_not_settled`；验收没通过且未用 `acceptance_waived` 提供 10–500 字符的豁免理由时，返回 `acceptance_not_passed` |
 | `facts`（按需） | `action`, `task_id`, `fact_id`, `query`, `limit`, `cursor`, `scope`, `watched_paths`, `expires_at`, `reason` | `search` / `get` 查已验证的事实；`promote` 把候选升为已验证；`revoke` 撤销 |
 | `review`（按需） | `action`, `task_id`, `verifier_task_id`, `title`, `verdict`, `reason`, `resolution` | `start` 起一个只读、断网的 verifier；`record` / `resolve` / `get` 记结论、记收口、查记录 |
 | `get_artifact`（按需） | `artifact_id`, `max_chars` | 读一份留存的证据 |
+
+- `model`：使用 Codex runner 时，`<provider>/<model>` 选择 worker 的 Codex 配置中 `model_providers` 下的对应条目。若 `<CODEX_HOME>/catalogs/<provider>.json` 存在，runner 只在使用该 provider 时将它作为 `model_catalog_json` 传入。
+- `reasoning_effort`：可选 `minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。Claude runner 会将 `minimal` 转为 `low` 传入。
 
 分组参数：
 
@@ -99,7 +104,7 @@ wait 默认预算60秒、默认compact，过长请求也限制为60秒，返回 
 
 每路临时注入随包PreToolUse守卫：apply_patch核对全部目标路径（含rename和symlink），forbid拒绝红线；安全只读检查（rg/cat/sed无-i/git只读/jq无-i/find无-exec或-delete）默认允许且不占其他 worker 的写路径，写入/执行/有副作用的 Shell 命令必须显式声明。声明的验证脚本以派单者权限执行，可有副作用，不能当作任意程序的文件沙箱。guard策略随resume/followup继承，不写全局hooks。空跑write run按本轮输出前后内容和命令判断，no_work进入needs_attention；只读任务不因没改文件判空跑。
 
-守卫同时拦截 `create_goal` 的预算：派单未传 `goal.token_budget` 时，worker 必须完全省略 `token_budget`；模型自行填写 `0`、`1` 或 `null` 会被拒绝，不会被误当成“不限预算”。显式传预算时只允许逐值一致，缺失或改动都拒绝。原生 goal 仍用于完成状态与 token 用量统计。
+守卫同时拦截 `create_goal` 的预算：派单未传 `goal.token_budget` 时，worker 省略 `token_budget` 或传 `null`（Codex 把 `null` 存成不限预算）；模型自行填写 `0`、`1` 或其他数字会被拒绝。显式传预算时只允许逐值一致，缺失或改动都拒绝。原生 goal 仍用于完成状态与 token 用量统计。
 
 没有独立 `apply_patch` 工具的模型（实测 Codex 0.162 + DeepSeek/cc-switch）把补丁当 shell 命令发过来：`apply_patch <<'EOF' ... EOF`。守卫认这个形状，用同一套 owned_paths 规则判每个目标路径，所以这种模型也能改文件；未加引号的 heredoc、后面还接 `&&`/`;` 的都拒绝。
 
@@ -109,7 +114,7 @@ wait 默认预算60秒、默认compact，过长请求也限制为60秒，返回 
 
 带 cursor 的 poll_workers 在状态协调后，对已结束的第1轮lost/no_work/invalid_report原子resume一次（invalid_report只要求重发裸JSON，不重做活）。如果当前 run 已经持久化 `turn.completed`，只是 run host 没落 exit code，supervisor 会从 durable event 恢复为 completed 并保留 report/attention 证据，不再误标 lost。两轮同 fingerprint 的无输出/无命令会升级为 `two_stall` 和 `needs_attention`，不再自动重试；审批、认证、权限和quota等待也不重试，返回recoveries记录。worker最终输出要求JSON result/verification/not_done；解析只做安全修复：字符串字段归一成 string[]，以及唯一缺少的 `]`/`}`，伪造字段仍拒绝。报告只是摘要；invalid_report 保持 `completed` 生命周期和 attention，不否定同 run acceptance 和真实 diff，显式 land 仍可用；旧历史标legacy_text。
 
-context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
+context用绝对文件路径与可选sha256声明材料，最多20份、与contracts合计6000字；文件不超过5 MB。首次派单记录实际哈希，resume校验原材料未变，需要新材料时显式传context。首次运行时，这些文件的内容会整份放进 worker 的 prompt，位于任务之前，合计不超过 120,000 字符；放不下或读不了的文件只在 prompt 里列出路径，由 worker 自己读。普通 resume 不再重复放入；resume 时传了新的 context，新内容会再放一次。handoff最多1800字/16行，截断明确标记；完整约束和引用单独保留，材料不授予写权限。
 
 确需共享写入时声明workspace.external_outputs:[{path,sha256?}]并配置acceptance。目标必须是绝对文件路径、每份≤1 MB；记录本轮前后哈希和有界内容，result/diff标shared_file_already_written_not_cherry_pick，不能通过land合入外部文件。外部目标参与归属冲突与hook；验证脚本的共享副作用由派单者负责。
 
@@ -180,7 +185,6 @@ node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "integration queue"
 | `data/supervisor.sqlite` | `tasks`（一行一个 work）、`task_events`、`sessions`、`side_sessions` / `side_turns`（旁问） |
 | `data/crash.log` | MCP 进程、run host、看板的未捕获异常，一行一条 JSON。工具突然全部 `Connection closed` 时先看这里 |
 | `data/runs/<taskId>.jsonl` | Codex `--json` 的原始输出。超过 2KB 的事件（主要是命令输出）全文只在这里，`task_events` 里是截断摘要；`get_worker` 读 `events` 不带 `max_chars` 时从这里取回全文，文件没了就返回摘要并标 `supervisor_clipped.missing` |
-| `data/update-check.json`、`auto-update.json` | 更新检查和后台更新的记录 |
 | `worktrees/<taskId>/` | 该 worker 的 Git worktree |
 
 `changed_files` 按 worktree 的真实 diff 算，worker 用 shell 改的、自己 commit 过的都能看到。中文文件名原样返回。老版本的库第一次打开自动迁移。
@@ -194,18 +198,12 @@ node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "integration queue"
 | `CODEX_BIN` | `codex` | Codex CLI 路径。Windows 上 `.cmd` shim 自动绕开 |
 | `CLAUDE_BIN` | `claude` | Claude Code 路径，`runner: "claude"` 的 worker 用 |
 | `AGENT_SUPERVISOR_RUNNER_<NAME>` | 无 | 指向一个 runner 文件，`runner: "<name>"` 时加载。写法见 [runner.md](runner.md) |
+| `AGENT_SUPERVISOR_ALLOW_RUNNER_PACKAGES` | 未设 | 设为 `1` 后，未指定 runner 文件时可加载 npm 包 `agent-supervisor-runner-<name>` |
 | `GIT_BIN` | `git` | Git 路径 |
 | `SUPERVISOR_WEB_PORT` / `SUPERVISOR_WEB_HOST` | `7877` / `127.0.0.1` | 看板监听地址 |
-| `AGENT_SUPERVISOR_NO_UPDATE_CHECK` | 未设 | `1` 关闭更新检查 |
 | `AGENT_SUPERVISOR_HANDOFF_TOKEN_THRESHOLD` | `300000` | native goal 累计 token 达到该值时 status/overview 标记 `handoff_recommended`；设 `0` 关闭 |
-| `AGENT_SUPERVISOR_REGISTRY` | `https://registry.npmjs.org` | 更新检查和自动更新用的 registry |
-| `AGENT_SUPERVISOR_UPDATE_TIMEOUT_MS` | `4000` | 等 registry 的上限 |
-| `AGENT_SUPERVISOR_NO_AUTO_UPDATE` | 未设 | `1` 关闭后台自动更新（只提醒） |
 | `AGENT_SUPERVISOR_NO_AUTO_CLEANUP` | 未设 | `1` 关闭 worktree 自动清理，只能手动 `cleanup` |
 | `AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS` | `7` | 未合入的活结束后保留几天再清；`0` 表示不保留 |
-| `AGENT_SUPERVISOR_SKIP_SKILL_SYNC` | 未设 | `1` 关闭 server 启动时的 skill 同步 |
-| `AGENT_SUPERVISOR_SKIP_SETUP` | 未设 | `1` 跳过 `postinstall` 的自动安装 |
-| `AGENT_SUPERVISOR_NPM` | 未设 | 自动更新用的 npm，默认用当前 node 自带的 |
 
 GUI 客户端（Claude Desktop、Cursor、Windsurf）不在本安装器的自动注册目标中，自己把这段加进它的 MCP 配置文件，`PATH` 里常常没有 `codex`，显式给 `CODEX_BIN`：
 
@@ -221,11 +219,9 @@ GUI 客户端（Claude Desktop、Cursor、Windsurf）不在本安装器的自动
 }
 ```
 
-## 更新
+## 更新此 Windows 分支
 
-不用手动更。server 启动时后台查一次 registry，有新版就起独立进程 `npm i -g` 到同一个全局路径；正在跑的会话不受影响，下一个新会话就是新版。只对 `npm i -g` 装的那份生效，git 源码和 `npx` 起的不碰。skill 也一样，每次启动刷到已有的 skill 目录，改过的先备份成 `SKILL.md.bak-<时间戳>`。
-
-装失败（全局目录要 sudo）时 `update` 字段带原因，手动 `npm install -g agent-supervisor-mcp@latest`。0.6.1 及以前只提醒不自动装，手动升一次就进自动了。换 Node/安装前缀后，setup 会修复本包生成的旧入口，并读回核对 command/args；已有自定义、disabled、project配置保留并提示处理，不擅自覆盖。重跑安装：`agent-supervisor-setup`（`--skill-only` / `--mcp-only` / `--dry-run`）。手动注册失败返回非0，自动安装保持成功但打印warning；skill写入失败仍继续尝试MCP注册；没找到CLI时可设 `CLAUDE_BIN` / `CODEX_BIN`。skill路径跟随 `CLAUDE_CONFIG_DIR` / `CODEX_HOME`。
+先检查本地更改，再更新 Git 工作区，重新构建看板并重启客户端。本分支不会自动安装 npm 更新，不在安装后自动注册，也不在启动时同步技能。设置 SUPERVISOR_WORKTREES_DIR 可单独指定工作树目录。参见 [studio-wave.md](studio-wave.md)。
 
 ## Windows
 

@@ -1,4 +1,6 @@
 // What the board shows: session and worker rows built from the store, read-only.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 import { branchOf } from "../../domain/worker-branch.js";
 import { ACTIVE_STATUSES } from "../../domain/status.js";
 import { supervisorRoot } from "../../infra/paths.js";
@@ -6,7 +8,7 @@ import { restoreEventBodies } from "../../infra/store/event-body.js";
 import { listTaskEventKinds, readAgentMessages, readTaskEvents } from "../../infra/store/events.js";
 import { reconcileDetachedActiveTasks } from "../../infra/store/reconcile.js";
 import { readSessions } from "../../infra/store/sessions.js";
-import { getTask, readTasks } from "../../infra/store/tasks.js";
+import { getTask, readTaskSummaries } from "../../infra/store/tasks.js";
 import { readTaskChanges } from "../../infra/worktree.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
 
@@ -29,6 +31,7 @@ function durationMs(task) {
 // The row every list shows. No prompt, no raw events: those are per-worker
 // reads, so a session with forty threads stays one cheap request.
 function workerRow(task) {
+  const nativeGoal = task.summary_snapshot ? readNativeGoal(task.thread_id, task.worker) : null;
   return {
     id: task.id,
     title: task.title,
@@ -37,8 +40,9 @@ function workerRow(task) {
     session_id: task.session_id ?? null,
     thread_id: task.thread_id ?? null,
     goal: task.goal_objective ?? null,
-    goal_status: task.goal_status ?? null,
+    goal_status: nativeGoal?.storage_status ?? task.goal_status ?? null,
     model: task.model ?? null,
+    runner: task.worker ?? null,
     sandbox: task.sandbox,
     project_root: task.project_root,
     worktree_path: task.worktree_path ?? null,
@@ -54,7 +58,7 @@ function workerRow(task) {
     changed_file_count: liveChangeCount(task),
     acceptance: task.acceptance_results?.status ?? null,
     landed_at: task.landed_at ?? null,
-    command_count: (task.commands ?? []).length,
+    command_count: task.command_count ?? (task.commands ?? []).length,
     error: task.error ?? null,
     exit_code: task.exit_code ?? null,
     pid: task.pid ?? null,
@@ -130,6 +134,54 @@ function sessionRow(key, tasks, meta = null) {
   };
 }
 
+function queueTaskRow(task) {
+  return {
+    id: task.id,
+    status: task.status ?? "pending",
+    phase: task.phase ?? task.status ?? "pending",
+    runner: task.runner ?? null,
+    model: task.model ?? null,
+    review_model: task.review_model ?? null,
+    worker_id: task.worker_id ?? task.result?.workerId ?? null,
+    depends_on: task.depends_on ?? [],
+    error: clip(task.error, 200),
+    updated_at: task.updated_at ?? null
+  };
+}
+
+// Wave queues are plain JSON files the dispatcher rewrites as tasks move;
+// reading them is enough to show every task's live phase without touching the store.
+export function readQueuesOverview() {
+  const dir = join(supervisorRoot, "queues");
+  if (!existsSync(dir)) return [];
+  const entries = [];
+  for (const file of readdirSync(dir)) {
+    if (!file.endsWith(".json")) continue;
+    const path = join(dir, file);
+    try {
+      const queue = JSON.parse(readFileSync(path, "utf8"));
+      if (!Array.isArray(queue.tasks)) continue;
+      const counts = {};
+      for (const task of queue.tasks) counts[task.status ?? "pending"] = (counts[task.status ?? "pending"] ?? 0) + 1;
+      entries.push({
+        name: queue.name || basename(file, ".json"),
+        file,
+        mtime: statSync(path).mtimeMs,
+        updated_at: new Date(statSync(path).mtimeMs).toISOString(),
+        active_count: (counts.running ?? 0) + (counts.pending ?? 0),
+        counts,
+        tasks: queue.tasks.map(queueTaskRow)
+      });
+    } catch {
+      // A queue being rewritten mid-read is skipped; the next tick picks it up.
+    }
+  }
+  entries.sort((a, b) => b.mtime - a.mtime);
+  return entries
+    .filter((entry, index) => index < 6 || entry.active_count > 0)
+    .map(({ mtime: _mtime, ...entry }) => entry);
+}
+
 // Pagination for the lists: `limit` rows after `offset`, newest activity
 // first for sessions, dispatch order for workers. The page says whether
 // there is more so the board loads the rest as the user scrolls.
@@ -145,7 +197,7 @@ function paginate(items, { limit, offset }) {
 
 export async function overview({ limit, offset } = { limit: 20, offset: 0 }) {
   await reconcileDetachedActiveTasks();
-  const tasks = await readTasks();
+  const tasks = await readTaskSummaries();
   const metas = new Map((await readSessions()).map((row) => [row.id, row]));
   const groups = new Map();
   for (const task of tasks) {
@@ -173,7 +225,7 @@ export async function overview({ limit, offset } = { limit: 20, offset: 0 }) {
 
 export async function session(key, { limit, offset } = { limit: 40, offset: 0 }) {
   await reconcileDetachedActiveTasks();
-  const tasks = (await readTasks()).filter((task) => sessionKey(task) === key);
+  const tasks = (await readTaskSummaries()).filter((task) => sessionKey(task) === key);
   if (tasks.length === 0) return null;
   const meta = (await readSessions()).find((row) => row.id === key) ?? null;
   const ordered = [...tasks].sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")));

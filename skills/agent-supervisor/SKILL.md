@@ -20,11 +20,10 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 | 盯进度 | `poll_workers`、`wait_workers` |
 | 收活 | `get_worker`、`get_worker_diff`、`ask_worker` |
 | 交付 | `land_worker`、`verify_push`、`cleanup` |
-| 批次 | `find_works`、`describe_session`、`note_worker` |
+| 批次 | `find_works`、`describe_session` |
+| 审查 | `note_worker` |
 
 参数全是 snake_case，写错名字会被直接拒绝，不会被悄悄忽略。失败的调用带 `isError` 和一个稳定的 `error` 码。`facts`、`review`、`get_artifact` 默认不开，要用时让用户设 `AGENT_SUPERVISOR_TOOLS=all`。
-
-用 `note_worker` 的 `task_id`、`kind`（`review_ok` / `rework` / `fable` / `manual_fix` / `note`）和可选 `text` 记录主线程对 worker 的决定，写入任务事件 `lead.<kind>`。
 
 ## 派单前必须确认
 
@@ -104,6 +103,8 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 3. 对不上就 `ask_worker`。旁路只读，不改 worker 线程。
 4. 要改就 `resume_worker`。主线前进时带 `rebase_onto: "HEAD"`。原生 goal 未明确 complete 时，续跑会省略 output schema，避免 `ActiveTurnOutputSchemaMismatch`。
 5. 验收和 diff 都过了，`land_worker` 带 `commit_message`。
+
+每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated` / `fable`；worker 结束且验收通过后才能记 `review_ok`。
 
 接续链：整条链先审各路 acceptance 和 diff，再 `land_worker` 带 `include_followup_parents: true` 和 `commit_messages`，按 root-first 落地；途中失败保留已落地部分，修复后重调。`ignore_acceptance`、`allow_outside_owned` 只对指定的那一路生效，只在用户明说时用。
 
