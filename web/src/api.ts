@@ -77,6 +77,9 @@ export interface WorkerRow {
 }
 
 export interface SessionDetail extends SessionSummary {
+  worker_ids?: string[];
+  landed_ids?: string[];
+  testing_ids?: string[];
   offset: number;
   limit: number;
   has_more: boolean;
@@ -129,6 +132,8 @@ export interface VersionCheck {
 }
 
 export interface QueueTask {
+  resumed?: boolean;
+  finished_at?: string | null;
   id: string;
   status: string;
   phase: string | null;
@@ -142,6 +147,8 @@ export interface QueueTask {
 }
 
 export interface QueueOverview {
+  lead_limit?: number | null;
+  dispatcher?: boolean | null;
   name: string;
   file: string;
   updated_at: string;

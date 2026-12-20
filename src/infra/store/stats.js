@@ -3,8 +3,9 @@
 // already keeps; nothing is stored twice.
 import { openDb } from "./db.js";
 
-// Codex credits per 1M tokens (input, cached input, output); OpenAI rate card.
+// Estimated credits per 1M tokens (input, cached input, output). Not plan limits or billing.
 const CREDIT_RATES = {
+  "gpt-6.3-astra": [200, 10, 1000],
   "gpt-6.2-astra": [200, 10, 1000],
   "gpt-6.2-sol": [50, 2.5, 250],
   "gpt-6.1-sol": [50, 2.5, 250],

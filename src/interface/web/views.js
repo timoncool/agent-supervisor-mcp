@@ -8,7 +8,7 @@ import { restoreEventBodies } from "../../infra/store/event-body.js";
 import { listTaskEventKinds, readAgentMessages, readTaskEvents } from "../../infra/store/events.js";
 import { reconcileDetachedActiveTasks } from "../../infra/store/reconcile.js";
 import { readSessions } from "../../infra/store/sessions.js";
-import { getTask, readTaskSummaries } from "../../infra/store/tasks.js";
+import { getTask, isPidAlive, readTaskSummaries } from "../../infra/store/tasks.js";
 import { readTaskChanges } from "../../infra/worktree.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
 
@@ -145,12 +145,22 @@ function queueTaskRow(task) {
     worker_id: task.worker_id ?? task.result?.workerId ?? null,
     depends_on: task.depends_on ?? [],
     error: clip(task.error, 200),
-    updated_at: task.updated_at ?? null
+    updated_at: task.updated_at ?? null,
+    finished_at: task.finished_at ?? null
   };
 }
 
 // Wave queues are plain JSON files the dispatcher rewrites as tasks move;
 // reading them is enough to show every task's live phase without touching the store.
+function dispatcherState(path) {
+  try {
+    const { pid } = JSON.parse(readFileSync(path + ".dispatcher.lock", "utf8"));
+    return Number.isSafeInteger(pid) && pid > 0 ? isPidAlive(pid) : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? false : null;
+  }
+}
+
 export function readQueuesOverview() {
   const dir = join(supervisorRoot, "queues");
   if (!existsSync(dir)) return [];
@@ -169,6 +179,8 @@ export function readQueuesOverview() {
         mtime: statSync(path).mtimeMs,
         updated_at: new Date(statSync(path).mtimeMs).toISOString(),
         active_count: (counts.running ?? 0) + (counts.pending ?? 0),
+        lead_limit: Number.isInteger(queue.maxAwaitingLead) ? queue.maxAwaitingLead : null,
+        dispatcher: queue.maxAwaitingLead != null ? dispatcherState(path) : null,
         counts,
         tasks: queue.tasks.map(queueTaskRow)
       });
@@ -178,7 +190,7 @@ export function readQueuesOverview() {
   }
   entries.sort((a, b) => b.mtime - a.mtime);
   return entries
-    .filter((entry, index) => index < 6 || entry.active_count > 0)
+    .filter((entry, index) => index < 6 || entry.active_count > 0 || entry.counts.done > 0)
     .map(({ mtime: _mtime, ...entry }) => entry);
 }
 
@@ -232,6 +244,11 @@ export async function session(key, { limit, offset } = { limit: 40, offset: 0 })
   const page = paginate(ordered, { limit, offset });
   return {
     ...sessionRow(key, tasks, meta),
+    worker_ids: tasks.map(task => task.id),
+    landed_ids: tasks.filter(task => task.landed_at && task.landed_head).map(task => task.id),
+    testing_ids: tasks.filter(task => task.status === "completed" &&
+      task.acceptance_results?.run === task.run_count &&
+      ["pending","running"].includes(task.acceptance_results?.status)).map(task => task.id),
     offset: page.offset,
     limit: page.limit,
     has_more: page.has_more,
