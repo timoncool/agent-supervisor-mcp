@@ -36,6 +36,11 @@ function QueueTaskRow({ task }: { task: QueueTask }) {
   const phase = task.phase ?? task.status ?? "pending";
   const live = task.status === "running";
   const waiting = task.status === "done" && task.worker_id;
+  const manual = task.status === "manual";
+  const historical = manual || task.status === "landed";
+  const note = manual && task.manual_head
+    ? tr(board, "queues.manualHead", { sha: task.manual_head.slice(0, 8) })
+    : historical && task.error ? tr(board, "queues.history", { error: task.error }) : task.error;
   const tone = task.status === "landed"
     ? "text-green"
     : task.status === "failed"
@@ -64,17 +69,17 @@ function QueueTaskRow({ task }: { task: QueueTask }) {
         )}
       </span>
       <span
-        className={`t-caption truncate ${task.error ? (task.status === "blocked" ? "text-orange" : "text-red") : "text-label-3"}`}
-        title={task.error ?? undefined}
+        className={`t-caption truncate ${task.error && !historical ? (task.status === "blocked" ? "text-orange" : "text-red") : "text-label-3"}`}
+        title={manual ? [note, task.manual_head && task.error].filter(Boolean).join("\n") : task.error ?? undefined}
       >
-        {task.error ?? (waiting ? relative(task.finished_at ?? task.updated_at) : "")}
+        {note ?? (waiting ? relative(task.finished_at ?? task.updated_at) : "")}
       </span>
     </li>
   );
 }
 
 function QueueSection({ queue }: { queue: QueueOverview }) {
-  const { rows, awaiting, coding, atLimit, stopped, noReserve } = queueFlow(queue);
+  const { rows, awaiting, coding, atLimit, stopped, noReserve, lastSpare } = queueFlow(queue);
   const [open, setOpen] = useState(queue.active_count > 0 || awaiting.length > 0);
   const c = queue.counts;
   const running = c.running ?? 0;
@@ -95,12 +100,13 @@ function QueueSection({ queue }: { queue: QueueOverview }) {
         </span>
         <span className="t-caption ml-auto shrink-0 text-label-3">{open ? tr(board, "queues.collapse") : tr(board, "queues.expand")}</span>
       </button>
-      {(awaiting.length > 0 || stopped || noReserve) && (
+      {(awaiting.length > 0 || stopped || noReserve || lastSpare) && (
         <div className="t-footnote flex flex-wrap gap-x-3 gap-y-1 px-4 pb-2 text-label-2">
           {atLimit && <strong className="text-orange">{tr(board, "queues.limit", { n: awaiting.length, limit: queue.lead_limit! })}</strong>}
           {awaiting[0] && <span>{tr(board, "queues.oldest", { id: awaiting[0].id, time: relative(awaiting[0].finished_at ?? awaiting[0].updated_at) })}</span>}
           {stopped && <span className="text-orange">{tr(board, "queues.stopped")}</span>}
           {noReserve && <span>{tr(board, "queues.empty")}</span>}
+          {lastSpare && <span>{tr(board, "queues.lastSpare")}</span>}
         </div>
       )}
       {open && (

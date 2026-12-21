@@ -14,7 +14,14 @@ export function sessionFlow(pages: SessionDetail[], queues: QueueOverview[]) {
         const id = t.worker_id;
         if (!id || t.status === "landed" || t.status === "running") return t;
         const phase = landed.has(id) ? "landed" : testing.has(id) ? "acceptance" : coding.has(id) ? "rework" : null;
-        if (!phase) return t;
+        if (!phase) {
+          // A lead can rerun a worker outside the dispatcher. The queue still
+          // has the previous handoff time, not the latest acceptance time.
+          const check = session.check_times?.[id];
+          const ready = Date.parse(t.finished_at ?? t.updated_at ?? "");
+          return t.status === "done" && check && Number.isFinite(Date.parse(check)) &&
+            (!Number.isFinite(ready) || Date.parse(check) > ready) ? {...t, finished_at:check} : t;
+        }
         counts[t.status] = Math.max(0, (counts[t.status] ?? 0) - 1);
         const status = phase === "landed" ? "landed" : "running";
         counts[status] = (counts[status] ?? 0) + 1;
@@ -54,5 +61,6 @@ export function queueFlow(queue: QueueOverview) {
   const atLimit = !!queue.lead_limit && awaiting.length >= queue.lead_limit;
   const stopped = queue.dispatcher === false && (pending > 0 || running.some(t => !t.resumed));
   return { rows, awaiting, coding, stopped, atLimit,
-    noReserve: !pending && running.length > 0 };
+    lastSpare: pending === 1 && running.length > 0 && !stopped,
+    noReserve: !pending && (running.length > 0 || awaiting.length > 0) };
 }

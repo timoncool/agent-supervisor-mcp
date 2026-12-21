@@ -28,7 +28,10 @@ export function leadSnapshot(queue, lookup, dispatcher, now = Date.now()) {
       check:r?.check_run===r?.run_count ? r?.check_status : undefined};
     if (t.status==="running") active.push({...details,phase:t.phase});
     if (t.status==="done" && (t.worker_id || t.result?.workerId)) {
-      const time=Date.parse(t.finished_at ?? t.updated_at);
+      const handoff=Date.parse(t.finished_at ?? t.updated_at);
+      const check=r?.status==="completed" && r.check_run===r.run_count && r.check_status==="passed"
+        ? Date.parse(r.check_finished) : NaN;
+      const time=Number.isFinite(check) && (!Number.isFinite(handoff) || check>handoff) ? check : handoff;
       lead.push({...details,minutes:Number.isFinite(time) ? Math.max(0, Math.floor((now-time)/60000)) : null});
     }
     if (t.status==="pending") pending.push(t.id);
@@ -39,7 +42,7 @@ export function leadSnapshot(queue, lookup, dispatcher, now = Date.now()) {
   if (missing.length || (!dispatcher && active.length)) next.push("verify_existing_worker_ids");
   if (lead.length) next.push("inspect_oldest_and_integrate_or_return");
   const paused = queue.maxAwaitingLead != null && lead.length >= queue.maxAwaitingLead;
-  if (!pending.length && (active.length || lead.length)) next.push("prepare_independent_briefs_if_work_remains");
+  if (pending.length<=1 && (active.length || lead.length)) next.push("prepare_independent_briefs_if_work_remains");
   if (pending.length && !paused && dispatcher===false && !active.length && !missing.length)
     next.push("check_base_preflight_and_restart_queue");
   if (exceptions.length) next.push("match_exceptions_to_TODO");

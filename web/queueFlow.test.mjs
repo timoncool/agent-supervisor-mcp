@@ -4,6 +4,26 @@ import { queueFlow, sessionFlow } from "./src/lib/queueFlow.ts";
 
 const row = (id, status, phase = status) => ({ id, worker_id: id, status, phase });
 const completed = { ...row("old", "done"), finished_at: "2026-12-20T10:00:00Z" };
+test("current checks supersede an old handoff clock, never a later review or a failed check", () => {
+  const later = "2026-12-20T10:12:00Z";
+  const session = {id:"s",workers:[], check_times:{old:later}};
+  const queue = {name:"s",counts:{done:2}, tasks:[completed,{...row("other","done"),finished_at:"2026-12-20T10:05:00Z"}]};
+  const flow = () => queueFlow(sessionFlow([session],[queue]).relevant[0]);
+  assert.deepEqual(flow().awaiting.map(t=>t.id),["other","old"]);
+  assert.equal(flow().awaiting[1].finished_at,later);
+  assert.equal(completed.finished_at,"2026-12-20T10:00:00Z");
+  session.check_times.old="2026-12-20T09:59:00Z";
+  assert.equal(flow().awaiting[0].finished_at,completed.finished_at);
+  session.check_times={};
+  assert.equal(flow().awaiting[0].id,"old");
+});
+
+test("flag the last spare brief before the queue drains, not on an inactive queue", () => {
+  const q={dispatcher:true,counts:{pending:1},tasks:[row("one","running"),row("two","pending")]};
+  assert.equal(queueFlow(q).lastSpare,true);
+  assert.equal(queueFlow({...q,counts:{pending:2}}).lastSpare,false);
+  assert.equal(queueFlow({...q,tasks:[row("two","pending")]}).lastSpare,false);
+});
 const base = { name: "ums", lead_limit: 2, dispatcher: true, counts: { pending: 1 },
   tasks: [row("merged", "landed"), row("x", "running", "acceptance"),
     { ...row("new", "done"), finished_at: "2026-12-20T11:00:00Z" }, completed,

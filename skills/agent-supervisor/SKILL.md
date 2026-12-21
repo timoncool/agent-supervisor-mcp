@@ -5,7 +5,7 @@ description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收
 
 # agent-supervisor
 
-Use the same optional worker_profile in preflight_worker and create_worker. Probes keep hashes and constraints, not inline file bodies. Prepare independent briefs ahead of time. Review the oldest completed result first: match the run, check actual test results, inspect test changes and the full diff, then integrate and verify. A completed run is not a landed change. Reconcile IDs before restarting a queue; do not duplicate active workers.
+Match worker_profile in preflight_worker and create_worker. Probes keep hashes and constraints, not file bodies. Prepare independent briefs early; refill at the last spare or record the dependency. Review oldest first using the current run, not a prior retry: verify tests, inspect test changes and the full diff, then integrate and verify. Neither completion nor a manual note proves landing. Reconcile IDs before restarting; never duplicate live workers.
 
 Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` permits ten returns per task in session demo, excluding the initial run. Omitted sessions are unaffected. On session_returns_exhausted inspect the current result instead of looping.
 

@@ -8,6 +8,18 @@ import {leadSnapshot} from "./snapshot.mjs";
 import {leadHold,modelSlots} from "./queue-slots.mjs";
 import {DatabaseSync} from "node:sqlite";
 
+test("an external retry resets lead age only for current passed checks; warn on last spare",()=>{
+  const task={id:"a",worker_id:"w",status:"done",finished_at:"2026-12-20T10:00:00Z"};
+  const q={tasks:[task,{id:"b",status:"pending"}]};
+  const snapshot = patch=>leadSnapshot(q,id=>({id,status:"completed",run_count:4,check_run:4,
+    check_status:"passed",check_finished:"2026-12-20T10:13:00Z",...patch}),true,Date.parse("2026-12-20T10:26:00Z"));
+  assert.equal(snapshot({}).lead[0].minutes,13);
+  assert.equal(snapshot({check_run:3}).lead[0].minutes,26);
+  assert.equal(snapshot({check_status:"failed"}).lead[0].minutes,26);
+  assert.equal(snapshot({check_finished:"2026-12-20T09:00:00Z"}).lead[0].minutes,26);
+  assert.ok(snapshot({}).next.includes("prepare_independent_briefs_if_work_remains"));
+});
+
 test("review uses the final file, not CLI chatter, and fails closed", async () => {
   const review = execute => runCodexReview({base:"main", diff:"+new", task:"scope", execute});
   const clean = {verdict:"clean",findings:[],summary:"checked"};

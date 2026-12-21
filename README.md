@@ -72,6 +72,7 @@ Compared with [zriyox 2.1.1](https://github.com/zriyox/agent-supervisor-mcp/tree
 | Area | Upstream 2.1.1 | This fork |
 |---|---|---|
 | Board | Worker sessions and events | English, Russian and Chinese. Session queues distinguish coding, tests, review, waiting for the lead and landed changes. |
+| Queue handoff | Worker history | The lead sees a refill hint at the last spare brief. After a retry, the wait clock respects the latest successful check; manual notes never count as merges. |
 | Context | Both probe and worker can receive source bodies | The environment probe keeps hashes and constraints. The worker gets the files within the inline budget. |
 | Model choice | Per-call model and effort | Optional named profiles shared by probe and worker. Explicit choices take priority. |
 | Rework | Resume an existing task | Optional per-session ceiling on returns per task, preserved across rebases. |

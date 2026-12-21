@@ -77,6 +77,7 @@ export interface WorkerRow {
 }
 
 export interface SessionDetail extends SessionSummary {
+  check_times?: Record<string, string>;
   worker_ids?: string[];
   landed_ids?: string[];
   testing_ids?: string[];
@@ -132,6 +133,7 @@ export interface VersionCheck {
 }
 
 export interface QueueTask {
+  manual_head?: string | null;
   resumed?: boolean;
   finished_at?: string | null;
   id: string;

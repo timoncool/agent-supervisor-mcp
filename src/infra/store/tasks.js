@@ -78,6 +78,7 @@ export async function readTaskSummaries() {
            owned_paths, depends_on, followup_of, resumed_from, run_count, current_action,
            last_message, changed_files, landed_at, landed_head, error, exit_code, pid, created_at, started_at,
            updated_at, completed_at, worker,
+           json_extract(acceptance_results, '$.finished_at') AS check_finished,
            json_array_length(commands) AS command_count,
            CASE WHEN json_extract(acceptance_results, '$.run') IS NULL
              THEN json_object('status', json_extract(acceptance_results, '$.status'))
@@ -86,7 +87,7 @@ export async function readTaskSummaries() {
            END AS acceptance_results
     FROM tasks ORDER BY created_at ASC
   `).all();
-  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), summary_snapshot: true }));
+  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), check_finished: row.check_finished, summary_snapshot: true }));
 }
 
 export async function readActiveTasks() {

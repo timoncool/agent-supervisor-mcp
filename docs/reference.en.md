@@ -140,6 +140,8 @@ By hand: `cleanup` shows the verdicts and reasons, `cleanup` removes SAFE items 
 
 ## What the board shows
 
+After an external retry, the board uses the later of the queue handoff and the current run's passed check. Earlier runs cannot reset the timer. A manual integration reference is a lead's note, not a landing receipt. The last spare brief triggers a refill hint, not a new worker.
+
 | Where | What |
 |---|---|
 | Left column | One row per session: title, worker count, how many running, last activity. Version and update notice at the bottom |

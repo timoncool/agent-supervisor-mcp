@@ -24,6 +24,7 @@ const db = new DatabaseSync(join(supervisorRoot, "data", "supervisor.sqlite"), {
 try {
   const get = db.prepare(`SELECT id, status, run_count, landed_at, landed_head,
     json_extract(acceptance_results,'$.run') AS check_run,
+    json_extract(acceptance_results,'$.finished_at') AS check_finished,
     json_extract(acceptance_results,'$.status') AS check_status FROM tasks WHERE id=?`);
   db.exec("BEGIN");
   const report = leadSnapshot(queue, id => get.get(id), dispatcher);

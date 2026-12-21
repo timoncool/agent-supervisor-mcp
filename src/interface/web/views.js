@@ -143,6 +143,8 @@ function queueTaskRow(task) {
     model: task.model ?? null,
     review_model: task.review_model ?? null,
     worker_id: task.worker_id ?? task.result?.workerId ?? null,
+    manual_head: task.status === "manual" && typeof task.leadEvidence === "string"
+      ? /^Integration ([a-f0-9]{40}|[a-f0-9]{64})\b/i.exec(task.leadEvidence)?.[1] ?? null : null,
     depends_on: task.depends_on ?? [],
     error: clip(task.error, 200),
     updated_at: task.updated_at ?? null,
@@ -245,6 +247,9 @@ export async function session(key, { limit, offset } = { limit: 40, offset: 0 })
   return {
     ...sessionRow(key, tasks, meta),
     worker_ids: tasks.map(task => task.id),
+    check_times: Object.fromEntries(tasks.filter(task => task.status === "completed" &&
+      task.acceptance_results?.run === task.run_count && task.acceptance_results?.status === "passed" &&
+      task.check_finished && !task.landed_at).map(task => [task.id, task.check_finished])),
     landed_ids: tasks.filter(task => task.landed_at && task.landed_head).map(task => task.id),
     testing_ids: tasks.filter(task => task.status === "completed" &&
       task.acceptance_results?.run === task.run_count &&

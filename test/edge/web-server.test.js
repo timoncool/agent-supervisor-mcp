@@ -223,3 +223,26 @@ test("the overview and a session page with limit/offset and say whether there is
   assert.equal(garbage.body.limit, 20);
   assert.equal(garbage.body.offset, 0);
 });
+
+test("queue summaries expose only current passed times and the manual commit, not private notes", async () => {
+  const db = openStore(home);
+  const time = "2026-12-21T02:17:13Z";
+  try {
+    const set = db.prepare("UPDATE tasks SET run_count=4, acceptance_results=? WHERE id=?");
+    set.run(JSON.stringify({run:4,status:"passed",finished_at:time}),ids.a);
+    set.run(JSON.stringify({run:3,status:"passed",finished_at:time}),ids.b);
+  } finally { db.close(); }
+  const page = await web.get("/api/sessions/s%2Fwith%20slash?limit=1&offset=1");
+  assert.deepEqual(page.body.check_times,{[ids.a]:time});
+  const sha = "f".repeat(40);
+  await mkdir(join(home,"queues"),{recursive:true});
+  await writeFile(join(home,"queues","demo.json"),JSON.stringify({tasks:[
+    {id:"a",status:"manual",leadEvidence:"Integration "+sha+" : private details"},
+    {id:"b",status:"manual",leadEvidence:"Integration partial"},
+    {id:"c",status:"done",leadEvidence:"Integration "+sha}
+  ]}));
+  const {body} = await web.get("/api/queues");
+  assert.deepEqual(body.queues[0].tasks.map(t=>t.manual_head),[sha,null,null]);
+  assert.equal(body.queues[0].counts.landed,undefined);
+  assert.ok(!JSON.stringify(body).includes("private details"));
+});

@@ -4,6 +4,8 @@
 
 [滚动队列与模型配置](examples/rolling-queue/README.md) · 看板区分执行完成、测试、评审和合入。环境探测只校验并固定文件哈希，不重复发送源码正文。
 
+剩一份待派任务时会提示补充。重试后计时会考虑当前轮通过验收的时间；手动备注不算合入。
+
 让几个 agent 同时改一个仓库，结果是互相覆盖，没人说得清谁改了什么，主线程的上下文还被 worker 的输出塞满。
 
 agent-supervisor-mcp 是一个 MCP server。主线程（Claude Code、Codex 或任何 MCP 客户端）用它同时指挥多个 Codex CLI worker：一个 worker 一个 Git worktree，状态写进 SQLite，另有一个网页看板。派单和记账都在磁盘上，不占模型上下文。
