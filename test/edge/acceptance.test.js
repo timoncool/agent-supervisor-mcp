@@ -137,6 +137,39 @@ test("a quoted pipe is ordinary data, and grep -E can validate the output", asyn
   assert.equal(result.checks[0].output_tail, "left|right");
 });
 
+test("clipped failures keep the test and error above a long stack without growing the report", async () => {
+  const cwd = await tempHome("supervisor-clipped-");
+  const command = `node -e "console.error('FAIL panel.test.ts > selects input');console.error('TypeError: missing fields');console.error('例'.repeat(3000));console.error('1 failed | 325 passed');process.exitCode=1"`;
+  const result = await runAcceptance([command], { cwd, timeoutMs: 10000 });
+  assert.equal(result.status, "failed");
+  const output = result.checks[0].output_tail;
+  assert.match(output, /FAIL panel\.test\.ts > selects input/);
+  assert.match(output, /TypeError: missing fields/);
+  assert.match(output, /1 failed \| 325 passed$/);
+  assert.ok(Buffer.byteLength(output) <= 2010);
+  assert.ok(!output.includes("\uFFFD"));
+});
+
+test("clipped failures bound a colored compiler diagnostic at a UTF-8 boundary", async () => {
+  const cwd = await tempHome("supervisor-clipped-");
+  const command = `node -e "console.error('\\x1b[31merror[E0308]:\\x1b[0m '+'错'.repeat(3000));console.error('build failed');process.exitCode=1"`;
+  const result = await runAcceptance([command], { cwd, timeoutMs: 10000 });
+  const output = result.checks[0].output_tail;
+  assert.match(output, /^error\[E0308\]: 错/);
+  assert.match(output, /build failed$/);
+  assert.ok(Buffer.byteLength(output) <= 2010);
+  assert.ok(!output.includes("\uFFFD"));
+});
+
+test("clipped successful checks keep only the tail even if the output mentions an error", async () => {
+  const cwd = await tempHome("supervisor-clipped-");
+  const command = `node -e "console.log('TypeError: handled');console.log('x'.repeat(3000));console.log('ok')"`;
+  const result = await runAcceptance([command], { cwd, timeoutMs: 10000 });
+  assert.equal(result.status, "passed");
+  assert.doesNotMatch(result.checks[0].output_tail, /TypeError/);
+  assert.match(result.checks[0].output_tail, /ok$/);
+});
+
 test("clipping UTF-8 error output preserves the failed pipeline's exit code", async () => {
   const cwd = await tempHome("supervisor-pipeline-");
   const command = `node -e "console.error('错'.repeat(4000));process.exit(7)" | ${DRAIN}`;

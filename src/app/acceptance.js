@@ -15,6 +15,7 @@ import { hideChildConsole, runSync, spawnProcess } from "../infra/process.js";
 import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
 import { dirname, join, isAbsolute, relative, resolve } from "node:path";
 import { findBinaryPath } from "../infra/bin-resolver.js";
 import { compareFailureBaseline } from "../domain/acceptance-baseline.js";
@@ -25,6 +26,7 @@ export { MAX_ACCEPTANCE_COMMANDS, normalizeAcceptance };
 
 export const DEFAULT_ACCEPTANCE_TIMEOUT_MS = 10 * 60 * 1000;
 const OUTPUT_TAIL_BYTES = 2000;
+const DIAGNOSTIC_WINDOW_BYTES = 64 * 1024;
 const KILL_GRACE_MS = 3000;
 const ARTIFACT_ONLY = /^(?:test\s+-[efsd]\s+[^;&|]+|\[\[?\s+-[efsd]\s+[^\]]+\]\]?)$/;
 const TEST_COMMAND = /(?:^|\s)(?:go\s+test|node\s+--test|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|vitest|jest|pytest|python(?:3)?\s+-m\s+pytest|mvn\s+(?:test|verify)|gradle(?:w)?\s+(?:test|check))(?:\s|$)/i;
@@ -58,11 +60,43 @@ async function readCheckEvidence(check, cwd, checkId, baseCommit) {
   }
 }
 
-function tail(buffer) {
+// A stack trace can push both the failing test and the exception out of the
+// report. Reuse part of the same byte budget, without copying arbitrary logs.
+function failureHeading(buffer) {
+  const lines = stripVTControlCharacters(buffer.toString("utf8")).split(/\r?\n/);
+  let test = "";
+  let error = "";
+  for (const line of lines) {
+    const text = line.trim();
+    if (/^(?:FAIL(?:ED)?\s|❯ .+ > |test .+ \.\.\. FAILED$)/.test(text)) {
+      test = text;
+      error = "";
+    } else if (!error && /^(?:[\w.]*Error:|error\[E\d+\]:|fatal error:|thread .+ panicked at)/.test(text)) {
+      error = text;
+    }
+  }
+  return [test, error].filter(Boolean).map(line => {
+    const bytes = Buffer.from(line);
+    if (bytes.length <= 320) return line;
+    let end = 317;
+    while ((bytes[end] & 0xc0) === 0x80) end--;
+    return bytes.subarray(0, end).toString("utf8") + "…";
+  }).join("\n");
+}
+
+function tail(buffer, failed) {
   if (buffer.length <= OUTPUT_TAIL_BYTES) return buffer.toString("utf8").trim();
   let start = buffer.length - OUTPUT_TAIL_BYTES;
+  let prefix = "";
+  if (failed) {
+    const heading = failureHeading(buffer.subarray(-DIAGNOSTIC_WINDOW_BYTES));
+    if (heading && !stripVTControlCharacters(buffer.subarray(start).toString("utf8")).includes(heading)) {
+      prefix = heading + "\n";
+      start += Buffer.byteLength(prefix);
+    }
+  }
   while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
-  return `…${buffer.subarray(start).toString("utf8").trim()}`;
+  return prefix + "…" + buffer.subarray(start).toString("utf8").trim();
 }
 
 // Kills the command and everything it started. A test runner forks its own
@@ -149,10 +183,10 @@ function runOne(command, { cwd, env, timeoutMs, onSpawn }) {
       return;
     }
     const collect = (chunk) => {
-      // Keep the pipe drained; only the tail is kept.
+      // Retain a bounded diagnostic window; only the compact report is saved.
       chunks.push(chunk);
       total += chunk.length;
-      while (total - chunks[0].length > OUTPUT_TAIL_BYTES && chunks.length > 1) total -= chunks.shift().length;
+      while (total - chunks[0].length >= DIAGNOSTIC_WINDOW_BYTES && chunks.length > 1) total -= chunks.shift().length;
     };
     child.stdout.on("data", collect);
     child.stderr.on("data", collect);
@@ -184,7 +218,7 @@ function runOne(command, { cwd, env, timeoutMs, onSpawn }) {
         duration_ms: Date.now() - startedAt,
         timed_out: timedOut,
         cancelled: killed && !timedOut,
-        output_tail: spawnError ? `spawn failed: ${spawnError.message}` : tail(Buffer.concat(chunks))
+        output_tail: spawnError ? `spawn failed: ${spawnError.message}` : tail(Buffer.concat(chunks), code !== 0)
       });
     };
     child.on("error", (error) => {
