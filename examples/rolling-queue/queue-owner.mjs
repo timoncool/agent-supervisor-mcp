@@ -625,7 +625,9 @@ function authorize(auth,queue,task,approved,io,source,evidence,special,checkFact
   const seed=registered(auth,task,live(auth,task,io));
   const bytes=source ? source() : readFileSync(canonical(approvalPath(auth,task.id)));
   requireProof(equal(approved,parse(bytes)),"approval_changed");
-  const cross=graphFor(auth,queue,task,seed,approved,io,special);
+  const indexed=batch?.projection;
+  if(indexed) indexed.inspect(task,seed.plan,approved,queue);
+  const cross=indexed??graphFor(auth,queue,task,seed,approved,io,special);
   const proofs=cross ? null : evidence ?? proveParents(auth,queue,task,io,batch,checkFacts);
   if (checkFacts && !cross) for (const [id,proof] of proofs) {
     const parent=queue.tasks.find(row=>row.id===id);
@@ -2616,7 +2618,10 @@ export function transport(auth,ticket,io,successor) {
     return new Set(cross.parents.map(p=>p.id));
   }
   function authorizeTask(task,doc,final=false,inspection=false) {
-    admission=independent ? undefined : {checked,deltas,final,parents:new Map()};
+    admission=independent ? undefined : {checked,deltas,final,parents:new Map(),
+      // Reinspect a projection only inside the same refresh. Never reuse
+      // journal replies for a subsequent create or a different registration.
+      projection:final || task.auto_legacy ? undefined : graphs.get(task.id)?.cross};
     const result=authorize(auth,queue,task,doc,io,undefined,
       independent ? inspection ? journalRows : proofs : undefined,special,undefined,admission);
     const graph=graphs.get(task.id);

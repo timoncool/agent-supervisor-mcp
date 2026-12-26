@@ -961,7 +961,20 @@ function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
   const key=hash([task.id,task.depends_on,approved.dependency_projects,approved.decision_dependencies,
     reservations.map(row=>row.id),plan.owned_paths,plan.context.files,
     session,targets,parents,store?.selected(),[...files]]);
-  return {key,parents,targets,data,tasks:structuredClone(tasks),confirm,changedInput};
+  const frozen=structuredClone(tasks);
+  const subject=hash([task.id,task.depends_on,plan,approved,reservations.map(t=>t.id)]);
+  function inspect(candidate,brief,decision,currentQueue) {
+    const edges=reservationParents(currentQueue,candidate,brief,decision);
+    requireProof(subject===hash([candidate.id,candidate.depends_on,brief,decision,edges.map(t=>t.id)]),"cross_changed");
+    const current=graph(currentQueue,candidate,edges);
+    requireProof(equal(frozen,[...current.ordered.values()]),"cross_changed");
+    for (const target of targets) {
+      const tip=projectTip(target.cwd,io);
+      requireProof(target.head===tip.head && target.branch===tip.branch,"cross_moved");
+    }
+    confirm();
+  }
+  return {key,parents,targets,data,tasks:frozen,confirm,changedInput,inspect};
 }
 
 export function proveGraph(...args) {

@@ -1038,7 +1038,7 @@ function databaseFor(f) {
   return {transaction,publishSnapshot};
 }
 
-async function signedGraph(t,independent,kind) {
+async function signedGraph(t,independent,kind,exact=false) {
   const f=fixture(t,independent,true);
   f.projects.get(f.source).head=newer;
   let original,proofPath,task;
@@ -1067,7 +1067,7 @@ async function signedGraph(t,independent,kind) {
       original.depends_on=["ancestor"];
     }
     task=f.job("consumer",{deps:local ? [] : ["manual"],owned:local ? "manual.txt" : "other.txt",
-      probe:true,approved:false});
+      probe:!exact,approved:false});
     if (!local) f.docs.get(task.id).dependency_projects=[parent.project];
   }
   Object.assign(task,{status:"deferred",phase:"registered"});
@@ -1158,6 +1158,47 @@ for(const independent of [false,true])test("unissued direct dependency rejects b
   }
   const one=await measure(1);
   assert.equal(await measure(7),one);
+});
+
+test("rolling exact probe reuses the checked projection for inspection, never for create",async t=>{
+  const f=await signedGraph(t,false,"reservation",true);
+  const decision=await f.publish();
+  assert.equal(decision.ok,true,JSON.stringify(decision));
+  const w=f.worker("manual");
+  const cli=f.io.cli,timeline=[];
+  f.io.cli=(tool,args)=>{
+    if(tool==="get_worker" && args.task_id===w.id)timeline.push("parent");
+    if(tool==="get_worker" && args.task_id==="probe-consumer")timeline.push("probe");
+    if(tool==="create_worker")timeline.push("create");
+    return cli(tool,args);
+  };
+  const outcome=await f.dispatch(f.starts[0]);
+  assert.deepEqual(f.calls,["consumer"],JSON.stringify([outcome,timeline]));
+  const first=timeline.indexOf("probe"),create=timeline.indexOf("create");
+  assert.ok(first>0 && create>first,JSON.stringify(timeline));
+  // Two independent handoff checks precede the journal and create checks.
+  assert.equal(timeline.filter((x,i)=>i<create && x==="parent").length,4,JSON.stringify(timeline));
+  assert.ok(timeline.slice(first+1,create).includes("parent"));
+});
+
+test("rolling exact probe cannot use the journal reply at create if a parent verdict changes",async t=>{
+  const f=await signedGraph(t,false,"reservation",true);
+  assert.equal((await f.publish()).ok,true);
+  const cli=f.io.cli;
+  let probes=0,changed=false;
+  f.io.cli=(tool,args)=>{
+    const reply=cli(tool,args);
+    if(tool==="get_worker" && args.task_id==="probe-consumer")probes++;
+    if(tool==="get_worker" && args.task_id==="worker-manual" && probes>=3) {
+      changed=true;
+      return {...reply,result:{...reply.result,acceptance:null}};
+    }
+    return reply;
+  };
+  await f.dispatch(f.starts[0]);
+  assert.equal(changed,true);
+  assert.deepEqual(f.calls,[]);
+  assert.equal(f.row("consumer").worker_id,undefined);
 });
 
 test("a reserved CROSS candidate cannot consume foreground proof work ahead of an independent coder",async t=>{
