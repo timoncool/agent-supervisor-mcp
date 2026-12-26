@@ -148,6 +148,42 @@ function fixture(t) {
     start,stop,until,issue,complete,workers,pulse:()=>write(join(file+".approvals","pulse"),randomUUID())};
 }
 
+test("rolling: a neighbour changing run between claim and send cannot strand a probe or kill the owner",async t=>{
+  const f=fixture(t);
+  delete f.auth.independentFlow;
+  delete f.auth.primary_session_id;
+  f.add("neighbour");
+  const old=f.issue("neighbour");
+  f.complete("neighbour");
+  Object.assign(f.queue.tasks[0],{status:"blocked",phase:"blocked",run:1,base_commit:head,worker_id:old.id,
+    acceptance:{commands:JSON.parse(old.acceptance)},
+    result:{ok:false,workerId:old.id,run:1,blocked:true,error:"acceptance_failed"}});
+  f.add("A",{probe:true});
+  f.add("B");
+  f.save();
+  let changed=false;
+  const snapshot=f.io.snapshot;
+  f.io.snapshot=(...args)=>{
+    if (!changed && f.state().deferred_probes?.some(p=>p.id==="A" && p.state==="claimed")) {
+      changed=true;
+      f.complete("neighbour",2);
+    }
+    return snapshot(...args);
+  };
+  const result=f.start();
+  const progress=await Promise.race([result,f.until(()=>f.row("A").worker_id && f.row("B").worker_id).catch(error=>{
+    t.diagnostic(JSON.stringify([f.calls,f.state().recovery_holds,f.state().deferred_probes,f.state().tasks.map(r=>[r.id,r.status,r.admission_error])]));
+    throw error;
+  })]);
+  assert.equal(changed,true);
+  assert.equal(progress,undefined,JSON.stringify(progress));
+  assert.equal(f.calls.filter(id=>id==="probe:A").length,1);
+  assert.equal(f.calls.filter(id=>id==="A").length,1);
+  assert.equal(f.calls.filter(id=>id==="B").length,1);
+  assert.deepEqual(f.state().deferred_probes.map(p=>p.state),["passed"]);
+  assert.deepEqual(f.state().auto_reservations,[]);
+});
+
 function inject(t,name,intercept) {
   const original=fs[name];
   const mock=t.mock.method(fs,name,(...args)=>intercept(original,...args));

@@ -11,7 +11,7 @@ import { isDeepStrictEqual as equal, promisify } from "node:util";
 import { registerOnAcquire } from "./queue-registration.mjs";
 import { runQueue } from "./supervisor-autoreview.mjs";
 import { baseHead } from "./deferred-auto.mjs";
-import { batchHash, pollProbe, inspectAdmission, validReceiptId, executionEvidence, excluded, probeRecords, requireProof, unknownCreatePlan, validId, verifyPublication } from "./deferred-admission.mjs";
+import { admissionError, batchHash, pollProbe, inspectAdmission, validReceiptId, executionEvidence, excluded, probeRecords, requireProof, unknownCreatePlan, validId, verifyPublication } from "./deferred-admission.mjs";
 import { probeStarter } from "./deferred-reprobe.mjs";
 import { proveGraph, requiresGraph, reservationParents, reviewGraph, specialParent } from "./queue-cross.mjs";
 import { prepareBrief, workerPayload } from "./brief-tools.mjs";
@@ -1020,8 +1020,15 @@ function journalScheduler(auth,io) {
     const jobs=[];
     const scan=(rows,enqueue)=>scanJournal(auth,queue,proofs,sessions,io,special,graphs,log,rows,enqueue);
     const passed=new Set((queue.deferred_probes??[]).filter(r=>r.state==="passed").map(r=>r.id));
+    // Mirror rolling's non-negotiable reservations *before* running expensive
+    // CROSS. A historical passed probe on a busy path must not monopolize the
+    // foreground on every tick. This is a scheduling hint, never an approval.
+    // FLOW has its own live reservation evaluator and must not use this hint.
+    const reserved=auth.independentFlow ? [] : queue.tasks.filter(row=>
+      row.status==="running" || row.status==="issuing" || (row.status==="done" && workerId(row)));
     const allowed=scan(queue.tasks,(task,doc)=>jobs.push({
-      id:task.id,priority:doc?.approved && (passed.has(task.id) || task.admission?.preflight_id) &&
+      id:task.id,priority:reserved.some(row=>queueConflict(row,task)) ? 4 :
+        doc?.approved && (passed.has(task.id) || task.admission?.preflight_id) &&
         log.states[task.id]?.state==="approved" ? -1 :
         ready.has(task.id)?0:doc?.approved ? task.status==="pending"?1:2:3,
       age:last.get(task.id)??0
@@ -1045,8 +1052,8 @@ function journalScheduler(auth,io) {
     // are ready first. An asynchronous result is only a priority hint;
     // only a fresh synchronous proof can make a row eligible.
     const deadline=performance.now()+250;
-    while(jobs.length && (jobs[0].priority<0 || performance.now()<deadline) && !io.signal?.aborted){
-      if(jobs[0].priority===3 && allowed.size)break;
+    while(jobs.length && performance.now()<deadline && !io.signal?.aborted){
+      if(jobs[0].priority===4 || jobs[0].priority===3 && allowed.size)break;
       next(true);
     }
     commit();
@@ -1081,10 +1088,14 @@ export function scanJournal(auth,queue,proofs,sessions,io,special,graphs,log,row
     let state={state:"inactive"};
     if (workerId(task)) state={state:"issued",worker_id:workerId(task)};
     else if (["pending","deferred"].includes(task.status)) {
-      try {
+      // Do not open, canonicalize and hash a whole subtree of packages on
+      // every tick. This can only withhold an ID. As soon as the last edge
+      // clears, run the full seed + graph verification on fresh bytes.
+      if (Array.isArray(task.depends_on) && task.depends_on.some(id=>unfinished.has(id))) {
+        state={state:"dependencies",reason:"parent_unfinished"};
+      } else try {
         const seed=registered(auth,task,pair);
         state={state:"dependencies"};
-        requireProof(!task.depends_on.some(id=>unfinished.has(id)),"dependency_unverified");
         const path=approvalPath(auth,task.id);
         const doc=present(path) ? read(path) : undefined;
         const cross=graphFor(auth,queue,task,seed,doc,io,special,enqueue);
@@ -1108,7 +1119,12 @@ export function scanJournal(auth,queue,proofs,sessions,io,special,graphs,log,row
           } catch { state.state="rejected"; }
         } else allowed.add(task.id);
         if (state.state!=="approved" && !log.events.some(e=>e.key===event.key)) log.events.push(event);
-      } catch { if (!["dependencies","renewal_held"].includes(state.state)) state={state:"unverified"}; }
+      } catch (error) {
+        if (!["dependencies","renewal_held"].includes(state.state)) state={state:"unverified"};
+        // Store machine codes only, never file names or CLI output.
+        const reason=admissionError(error);
+        state.reason=/^[a-z][a-z0-9_]{0,79}$/.test(reason) ? reason : "unverified";
+      }
     }
     Object.defineProperty(log.states,task.id,{value:state,enumerable:true,configurable:true});
   }
@@ -2709,11 +2725,21 @@ export function transport(auth,ticket,io,successor) {
     waiting:()=>waitingOutside || held.size || scheduler.waiting() ||
       queue.tasks.some(t=>bound(t) && ["running","issuing","failed","blocked"].includes(t.status)),
     beforeProbe(task,payload) {
-      const {plan,finish}=atBoundary(task);
-      requireProof(native(plan.cwd)===native(payload.cwd) && plan.model===payload.model &&
-        equal(plan.owned_paths,payload.owned_paths) && baseHead({admissionGit},payload.cwd)===payload.workspace.base_ref,
-        "probe_changed");
-      finish();
+      let plan;
+      try {
+        const boundary=atBoundary(task);
+        plan=boundary.plan;
+        requireProof(native(plan.cwd)===native(payload.cwd) && plan.model===payload.model &&
+          equal(plan.owned_paths,payload.owned_paths) && baseHead({admissionGit},payload.cwd)===payload.workspace.base_ref,
+          "probe_changed");
+        boundary.finish();
+      } catch(error) {
+        // A neighbour resumed or landed. No witness written and no probe sent.
+        // Never classify a transport failure or a lost write as a safe retry.
+        if (independent || !["reservation_changed","landing_changed"].includes(proofReason(error))) throw error;
+        owner.check();
+        return false;
+      }
       owner.check();
       if (task.admission_history!==undefined) {
         const claim=probeRecords(queue).find(row=>row.id===task.id && row.state==="claimed");

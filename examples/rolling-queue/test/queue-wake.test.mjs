@@ -1318,6 +1318,30 @@ test("legacy unsigned remains pending; restricted binding matches only exact ID,
   assert.deepEqual(f.calls,["only"]);
 });
 
+test("rolling WAKE: lead decisions hold paths, not the eight writer slots",timeout,async t=>{
+  const f=fixture(t);
+  f.queue.provider_limits.codex=8;
+  for (let i=0;i<12;i++) f.parent("review"+i);
+  f.job("overlap",{owned:"review2.txt"});
+  f.job("child",{deps:["review1"]});
+  const ids=Array.from({length:9},(_,i)=>"job"+i);
+  for (const id of ids) f.job(id);
+  f.save();
+  f.start();
+  try {
+    await f.until(()=>f.row("job7").worker_id);
+    assert.deepEqual(f.calls,ids.slice(0,8));
+    assert.equal(f.tasks().filter(row=>row.status==="done").length,12);
+    assert.equal(f.row("overlap").worker_id,undefined);
+    assert.equal(f.row("child").worker_id,undefined);
+    f.complete("job2");
+    f.pulse();
+    await f.until(()=>f.row("job8").worker_id);
+    assert.deepEqual(f.calls,ids);
+    assert.equal(f.tasks().filter(row=>row.status==="running").length,8);
+  } finally { await f.stop(); }
+});
+
 test("dead lock: three lost workers resume externally on original IDs; parked checks retain paths",timeout,async t=>{
   const f=fixture(t);
   const other=f.project("other","two");

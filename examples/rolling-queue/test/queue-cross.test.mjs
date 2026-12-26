@@ -1160,6 +1160,30 @@ for(const independent of [false,true])test("unissued direct dependency rejects b
   assert.equal(await measure(7),one);
 });
 
+test("a reserved CROSS candidate cannot consume foreground proof work ahead of an independent coder",async t=>{
+  const f=fixture(t,false);
+  const {w}=manual(f,{local:true});
+  const held=f.accepted("held");
+  f.events.pop();
+  for (const row of [held,f.worker("held")]) {
+    delete row.landed_at; delete row.landed_head; delete row.landed_branch;
+  }
+  held.phase=held.status="done";
+  f.job("blocked",{deps:["manual"],owned:"held.txt"});
+  f.job("independent");
+  const times=[];
+  const cli=f.io.cli;
+  f.io.cli=(tool,args)=>{
+    if (tool==="get_worker" && args.task_id===w.id) times.push("reserved");
+    if (tool==="create_worker") times.push(args.id);
+    return cli(tool,args);
+  };
+  await f.run();
+  assert.deepEqual(f.calls,["independent"]);
+  assert.equal(times[0],"independent",JSON.stringify(times));
+  assert.equal(f.row("blocked").worker_id,undefined);
+});
+
 test("a missing CROSS approval never delays an independent worker",async t=>{
   const f=fixture(t,false);
   const {project,w}=manual(f);
@@ -1202,4 +1226,40 @@ test("CROSS ignores unrelated valid entries, rejects malformed index and consume
   other.run=2;
   f.index.entries.at(-1).sha256="8".repeat(64);
   assert.equal(state().state,"dependencies");
+});
+
+test("an unfinished edge defers seed IO, not the unrelated coder or later validation", t=>{
+  const f=fixture(t,false);
+  const parent=f.job("building");
+  const child=f.job("waiting",{deps:[parent.id]});
+  const ready=f.job("ready");
+  write(f.file,f.queue);
+  write(f.file+".wake.json",f.auth);
+  const auth=permission(f.file);
+  const log={states:{waiting:{state:"approved",key:"old"}},events:[]};
+  const scan=()=>scanJournal(auth,f.queue,new Map(),f.sessions,f.io,new Set(),new Map(),log);
+  const readFile=fs.readFileSync;
+  const seen=[];
+  fs.readFileSync=function(path,...args){
+    if (path===child.brief) seen.push(path);
+    return readFile.call(this,path,...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const candidates=scan();
+    assert.ok(candidates.has(ready.id));
+    assert.ok(!candidates.has(child.id));
+    assert.equal(log.states.waiting.state,"dependencies");
+    assert.equal(log.states.waiting.reason,"parent_unfinished");
+    assert.deepEqual(seen,[]);
+    parent.status="landed";
+    write(child.brief,{});
+    assert.ok(!scan().has(child.id));
+    assert.equal(log.states.waiting.state,"unverified");
+    assert.deepEqual(seen,[child.brief]);
+    assert.equal(log.events.some(e=>e.id===child.id),false);
+  } finally {
+    fs.readFileSync=readFile;
+    syncBuiltinESMExports();
+  }
 });

@@ -279,7 +279,7 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
     reservations.set(key,{task,paths:[entry],lease});
     const beforeProbe=payload=>{
       check();
-      wake?.beforeProbe(task,payload);
+      if (wake?.beforeProbe(task,payload)===false) return false;
       requireProof(probeRecords(queue).some(row=>row.key===key && row.state==="claimed") &&
         native(payload.cwd)===native(entry.cwd) && equal(payload.owned_paths,entry.owned_paths),"probe_version_changed");
       beforeLaunch?.(candidate,true);
@@ -309,7 +309,9 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
     // later polling is never evidence that a submitted probe has stopped.
     if (!records.some(row=>row.key===submission) &&
         (step.state==="ready" || (step.state==="held" && step.reason!=="probe_submission_unknown"))) {
-      queueStep(owner,{id:task.id,phase:"probe_release",commit:"before_send"},()=>saveFootprint());
+      if (step.reason==="probe_reservation_changed") {
+        waiting=true;
+      } else queueStep(owner,{id:task.id,phase:"probe_release",commit:"before_send"},()=>saveFootprint());
       reservations.delete(submission);
       lease.finish();
     }
@@ -349,7 +351,7 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
     }
   }
 
-  function candidates(awaiting,actions,room,active,decide) {
+  function candidates(awaiting,actions,room,active,decide,stream=false) {
     if (!declined.size) waiting=false;
     const busy=[...active,...awaiting];
     const replies=new Map();
@@ -367,7 +369,7 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
       busy.some(row=>queueConflict(row,task));
     let changed=false;
     let inspecting=!!decide && !room;
-    const candidates=queue.tasks.map(task=>queueStep(owner,{phase:"candidate",id:task.id,commit:"before_send"},()=>{
+    const inspect=task=>queueStep(owner,{phase:"candidate",id:task.id,commit:"before_send"},()=>{
       if (!["deferred","pending"].includes(task.status)) return task;
       const skip=()=>task.status==="pending" ? {...task,status:"held"} : task;
       if ((!room && !inspecting) || stopped() || declined.has(task.id) || documentary(task) || paused(task.cwd) ||
@@ -416,7 +418,23 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
         return {...candidate,depends_on:candidate.depends_on.filter(id=>!unresolved.includes(id))};
       }
       return candidate;
-    }));
+    });
+    // Rolling dispatch consumes one projection at a time. Hide every other
+    // pending row from the selector; it has not been checked in this turn.
+    // The busy set above spans the whole pass, including held probe paths.
+    if (stream) return (function* () {
+      const view=queue.tasks.map(row=>row.status==="pending" ? {...row,status:"held"} : row);
+      for (let index=0;index<view.length && room>0 && !stopped();index++) {
+        const candidate=inspect(queue.tasks[index]);
+        if (changed) { save(); changed=false; }
+        if (candidate.status!=="pending") continue;
+        const prior=view[index];
+        view[index]=candidate;
+        yield view;
+        view[index]=prior;
+      }
+    })();
+    const candidates=queue.tasks.map(inspect);
     if (changed) save();
     return candidates;
   }
@@ -520,6 +538,7 @@ export function deferredAuto(file,queue,owner,options,settings,save) {
       });
     },
     get count() { return reservations.size; },
+    get receiptReady() { return settled.size>0; },
     probeClaims() {
       return [...reservations].flatMap(([key,item])=>{
         const record=probeRecords(queue).find(row=>row.key===key);

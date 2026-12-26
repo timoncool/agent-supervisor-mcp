@@ -100,7 +100,20 @@ export async function advanceDeferredProbe(file,queue,task,options,owner) {
     requireProof(typeof options.startAdmissionProbe==="function", "probe_starter_required");
     persist(file,queue,owner,null,claim,checked.confirm);
     owner.check();
-    options.beforeProbe?.(payload);
+    if (options.beforeProbe?.(payload)===false) {
+      // This synchronous refusal is strictly before startAdmissionProbe.
+      // Drop only this invocation's still-unsent claim and its footprint,
+      // atomically. After a crash or any ambiguous send, never infer refusal.
+      owner.check();
+      const records=probeRecords(queue);
+      requireProof(records.includes(claim) && claim.state==="claimed" && !claim.probe_id,"probe_history_changed");
+      const changes={deferred_probes:records.filter(row=>row!==claim)};
+      if (queue.auto_reservations!==undefined)
+        changes.auto_reservations=queue.auto_reservations.filter(item=>item.key!==claim.key);
+      saveQueue(file,{...queue,...changes},owner);
+      Object.assign(queue,changes);
+      return {state:"held",reason:"probe_reservation_changed",key:claim.key};
+    }
     Object.assign(scope,{phase:"probe_submit",commit:"possible"});
     let id;
     try {

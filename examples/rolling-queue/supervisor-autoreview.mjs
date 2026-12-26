@@ -866,9 +866,11 @@ async function dispatchQueue(queuePath, options, owner) {
     for (const submit of promotions) submit(promote);
     if (auto) owner.check();
     if (!auto?.stopped() && requested()) continue;
-    // Explicit queues refill freed slots until the lead's backlog hits its
-    // threshold. Never cancel work already running or reuse unlanded paths.
-    const capacity = !manual ? policy.maxWorkers : rolling
+    // The supervised rolling owner accounts for real model leases separately.
+    // Finished results keep their footprints in auto.candidates(), not a
+    // blanket veto on unrelated writers. Retain legacy manual backpressure.
+    const rollingOwner=rolling && auto && wake && slots && !independent;
+    const capacity = !manual || rollingOwner ? policy.maxWorkers : rolling
       ? (awaiting.length >= leadLimit ? 0 : policy.maxWorkers)
       : leadLimit - awaiting.length;
     // Pass every active task for ownership/lane conflicts. Only the provider
@@ -876,20 +878,37 @@ async function dispatchQueue(queuePath, options, owner) {
     const used=activeTasks.length+(auto ? auto.count : 0);
     const free=slots && slots.free-(wake ? wake.seats : 0);
     const room = slots ? Math.min(free, providerLimits.codex + leadLimit - used) : capacity;
-    const available=independent ? (auto.stopped() ? 0 : flow.free) : Math.max(0,Math.min(room,capacity-used));
+    const available=independent ? (auto.stopped() ? 0 : flow.free)
+      : Math.max(0,rollingOwner ? room : Math.min(room,capacity-used));
     const actions=new Map();
-    const candidates = independent ? queueStep(owner,{phase:"candidate"},
-      ()=>auto.candidates([],actions,Math.min(1,available),[],decide))
-      : auto ? auto.candidates(awaiting,actions,available,activeTasks) : rolling && awaiting.length
-      ? queue.tasks.filter(t => t.status !== "pending" ||
-          !awaiting.some(done => queueConflict({...done, lane:undefined},t)))
-      : queue.tasks;
     const limits = slots ? {codex:activeTasks.length + free} : providerLimits;
-    const ready = selectReadyQueueTasks(candidates, independent ? [] : activeTasks, independent ? {codex:available} : limits)
-      .slice(0,available);
+    function* readyTasks() {
+      if (auto && !independent) {
+        for (const view of auto.candidates(awaiting,actions,available,activeTasks,undefined,true))
+          yield* selectReadyQueueTasks(view,activeTasks,limits);
+        return;
+      }
+      const candidates = independent ? queueStep(owner,{phase:"candidate"},
+        ()=>auto.candidates([],actions,Math.min(1,available),[],decide))
+        : rolling && awaiting.length
+        ? queue.tasks.filter(t => t.status !== "pending" ||
+            !awaiting.some(done => queueConflict({...done, lane:undefined},t)))
+        : queue.tasks;
+      yield* selectReadyQueueTasks(candidates, independent ? [] : activeTasks, independent ? {codex:available} : limits)
+        .slice(0,available);
+    }
     let progress=false;
     let transferring=false;
-    for (const selected of ready) {
+    let selectedAny=false;
+    let afterProbe=false;
+    for (const selected of readyTasks()) {
+      selectedAny=true;
+      // Yield between submissions, never between the sole submission and
+      // its normal receipt race. This also preserves synchronous completion.
+      if (afterProbe) {
+        await yieldToEvents();
+        afterProbe=false;
+      }
       if (auto?.stopped() || requested()) break;
       let task=selected;
       const attempt={phase:"candidate",id:task.id,commit:"before_send"};
@@ -903,7 +922,11 @@ async function dispatchQueue(queuePath, options, owner) {
             if (!launch && requested()) return false;
             return !independent || boundary(candidate,true,launch);
           })) { progress=true; continue; }
-          if (action.state==="needs_probe") { transferring=true; continue; }
+          if (action.state==="needs_probe") {
+            transferring=true;
+            afterProbe=!independent;
+            continue;
+          }
           task=queue.tasks.find(row=>row.id===task.id);
         }
         if (!auto.allow(task)) continue;
@@ -1019,6 +1042,9 @@ async function dispatchQueue(queuePath, options, owner) {
         completed.set(task.id,finished);
         refill.wake();
       });
+      // A coder has started. Drain receipts before probing another potentially
+      // expensive graph; an unanswered probe never stalls an unrelated start.
+      if (auto && !independent && auto.receiptReady) break;
     }
     if (!auto?.stopped() && !owner.faults?.lostReply && requested()) continue;
     if (!auto?.stopped() && !transferring && !owner.faults?.lostReply) queueStep(owner,{phase:"events"},()=>wake?.processed());
@@ -1046,7 +1072,7 @@ async function dispatchQueue(queuePath, options, owner) {
     }
 
     if (!queue.tasks.some((task) => task.status === "pending" || task.status === "running")) break;
-    if (!ready.length) break;
+    if (!selectedAny) break;
   }
 
   } catch (error) {

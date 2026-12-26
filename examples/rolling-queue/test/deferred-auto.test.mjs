@@ -245,6 +245,43 @@ function fixture(t) {
     heads,indexes,wake,block,gates,calls,events,probes,probeCommands,options,start,stop,signal};
 }
 
+test("rolling does not inspect the rest of a batch before starting the first approved coder",timeout,async t=>{
+  const f=fixture(t);
+  f.queue.provider_limits.codex=8;
+  const ids=[..."ABCDEFGH"];
+  for (const id of ids) { f.add(id); f.block(id); }
+  const readWorker=f.options.readAdmissionWorker;
+  const firstChecks=new Map();
+  f.options.readAdmissionWorker=args=>{
+    if (!firstChecks.has(args.task_id)) firstChecks.set(args.task_id,[...f.calls]);
+    return readWorker(args);
+  };
+  f.start();
+  await f.until(()=>f.row("H").worker_id);
+  assert.deepEqual(f.calls,ids);
+  for (const [index,id] of ids.entries())
+    assert.deepEqual(firstChecks.get("seed-"+id),ids.slice(0,index));
+});
+
+test("rolling gives completed preflights an event turn between submissions",timeout,async t=>{
+  const f=fixture(t);
+  f.queue.provider_limits.codex=8;
+  for (const id of ["A","B","C"]) f.add(id,{seed:false});
+  const submit=f.options.startAdmissionProbe;
+  const turns=[];
+  f.options.startAdmissionProbe=async payload=>{
+    turns.push("submit:"+payload.title);
+    const receipt=await submit(payload);
+    await new Promise(resolve=>setImmediate(resolve));
+    turns.push("receipt:"+payload.title);
+    return receipt;
+  };
+  f.start();
+  await f.until(()=>read(f.file).deferred_probes?.filter(r=>r.state==="probing").length===3);
+  assert.ok(turns.indexOf("receipt:A")<turns.indexOf("submit:C"),JSON.stringify(turns));
+  assert.equal(f.probes.length,3);
+});
+
 test("rolling owner handles a queued stop between productive passes",timeout,async t=>{
   const f=fixture(t);
   f.queue.provider_limits.codex=1;
@@ -740,9 +777,11 @@ test("rolling polls A and B before admission while C awaits its receipt and D is
     assert.deepEqual(firstGit.queue.deferred_probes,[...before.deferred_probes.slice(0,2)
       .map(row=>({...row,state:"passed"})),claim]);
     assert.deepEqual(firstGit.queue.auto_reservations,[footprint]);
-    // Rolling fixes room before selection: D inspected before B starts proves
-    // both slots were available in that first pass, without a coder finishing.
-    assert.ok(firstStart.reads.includes("seed-D"));
+    // The first coder starts before D's admission. Both must be running
+    // concurrently while C holds the third slot and before either finishes.
+    assert.equal(firstStart.reads.includes("seed-D"),false);
+    assert.ok(reads.includes("seed-D"));
+    assert.deepEqual(["B","D"].map(id=>f.row(id).status),["running","running"]);
     assert.deepEqual(f.calls,["B","D"]);
     assert.equal(f.probes.length,3);
     assert.equal(reads.includes("fresh-3"),false);
