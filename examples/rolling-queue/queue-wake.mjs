@@ -398,10 +398,11 @@ export function landingBatch(cwd,io,deltas,workers) {
   }
   let repo;
   function manual(id,m,row) {
-    if (!present(join(root,".git"))) {
+    // An out-of-batch ref was not enumerated. Its absence from the map
+    // cannot be used as proof that a retired branch is still absent.
+    if (!workers.includes(id) || !present(join(root,".git"))) {
       requireProof(workerCheckpoint(call,row ?? {id})===m.worker,"manual_evidence_mismatch");
-      verifyManualDelta(call,m);
-      return;
+      return verifyManualDelta(call,m);
     }
     repo ??= repository();
     const ref="refs/heads/worker/"+id;
@@ -411,9 +412,10 @@ export function landingBatch(cwd,io,deltas,workers) {
     } else requireProof(current===m.worker,"manual_evidence_mismatch");
     refs.set(ref,current);
     const key=JSON.stringify([repo.key,m.base,m.worker,m.head]);
-    const required=deltas.get(key) ?? verifyManualDelta(call,m,true);
-    pending.set(key,required);
-    for (const object of required) objects.add(object);
+    const delta=deltas.get(key) ?? manualDelta(call,m);
+    pending.set(key,delta);
+    for (const object of delta.objects) objects.add(object);
+    return delta.paths;
   }
   function finish() {
     if (repo) {
@@ -430,7 +432,7 @@ export function landingBatch(cwd,io,deltas,workers) {
     }
     const after=projectTip(root,io);
     requireProof(tip.head===after.head && tip.branch===after.branch,"landing_head_changed");
-    for (const [key,required] of pending) deltas.set(key,required);
+    for (const [key,delta] of pending) deltas.set(key,delta);
   }
   return {...tip,manual,finish};
 }
@@ -438,6 +440,11 @@ export function landingBatch(cwd,io,deltas,workers) {
 // Manual integration copies the checkpoint's net change, not its commit.
 // Compare trees at the recorded landing, never the later tip or a worktree.
 export function verifyManualDelta(call,{base,worker,head},objectsOnly=false) {
+  const delta=manualDelta(call,{base,worker,head});
+  return objectsOnly ? delta.objects : delta.paths;
+}
+
+function manualDelta(call,{base,worker,head}) {
   requireProof(base!==worker && base!==head,"empty_manual_delta");
   call(["merge-base","--is-ancestor",base,worker]);
   call(["merge-base","--is-ancestor",base,head]);
@@ -480,7 +487,7 @@ export function verifyManualDelta(call,{base,worker,head},objectsOnly=false) {
   requireProof(delta.equals(call([...raw,head,"--",...paths],true)),"manual_delta_mismatch");
   const last=call(["--literal-pathspecs","log","-1","--first-parent","--format=%H",base+".."+head,"--",...paths]);
   requireProof(last===head,"manual_head_mismatch");
-  return objectsOnly ? objects : paths;
+  return {objects,paths:Object.freeze(paths)};
 }
 
 // A missing branch is not proof of cleanup. Only the supervisor's receipt for

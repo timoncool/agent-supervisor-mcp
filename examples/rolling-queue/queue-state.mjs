@@ -72,6 +72,30 @@ export function queueStep(owner,scope,action) {
   } finally { faults.scope=previous; }
 }
 
+// Windows readers may briefly deny FILE_SHARE_DELETE. Retry only the
+// uncommitted atomic swap, under the original gate. Never replay an action,
+// a pre-send check, a launch or an ambiguously completed write.
+const swapDelays=[10,25,60,120];
+const swapWait=new Int32Array(new SharedArrayBuffer(4));
+function commitQueueFile(tmp,path,bytes,owner,beforeRename) {
+  for(let attempt=0;;attempt++){
+    try { return renameSync(tmp,path); }
+    catch(error) {
+      if(!owner || beforeRename || attempt>=swapDelays.length ||
+          !["EPERM","EBUSY"].includes(error?.code) || error.syscall!=="rename" ||
+          error.path!==tmp || error.dest!==path)throw error;
+      Atomics.wait(swapWait,0,0,swapDelays[attempt]);
+      // A lost source means rename may already have succeeded. Keep the
+      // original storage error unless the owner itself reports a change.
+      try {
+        const info=lstatSync(tmp);
+        if(!info.isFile() || info.nlink!==1 || !readFileSync(tmp).equals(Buffer.from(bytes)))throw error;
+      } catch {throw error;}
+      owner.check("before_rename");
+    }
+  }
+}
+
 export function saveQueue(path, queue, owner, beforeRename) {
   const tmp = path + "." + randomUUID() + ".tmp";
   const faults=owner?.faults;
@@ -85,7 +109,7 @@ export function saveQueue(path, queue, owner, beforeRename) {
     queueGate(path,()=>{
       owner?.check(stage);
       stage="rename";
-      renameSync(tmp,path);
+      commitQueueFile(tmp,path,bytes,owner,beforeRename);
       created=false;
     });
     stage="confirm";

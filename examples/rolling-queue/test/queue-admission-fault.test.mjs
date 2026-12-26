@@ -12,6 +12,7 @@ import { queueOwner, transport } from "../queue-owner.mjs";
 import { runQueue } from "../supervisor-autoreview.mjs";
 import { digest, pendingEvents, permission, signal } from "../queue-wake.mjs";
 import { holdBase, releaseBase } from "../queue-refill.mjs";
+import { exclusiveQueue, saveQueue, QueueFaults } from "../queue-state.mjs";
 import { buildRuntimeContract, runtimeContractHash } from "../../../src/domain/worker-preflight.js";
 
 const read=path=>JSON.parse(fs.readFileSync(path));
@@ -189,6 +190,49 @@ function inject(t,name,intercept) {
   const mock=t.mock.method(fs,name,(...args)=>intercept(original,...args));
   syncBuiltinESMExports();
   return ()=>{ mock.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for(const mode of ["transient","busy","permanent","foreign","lock","tamper","ambiguous","full"]) {
+  test("confirmed refresh rename: "+mode,async t=>{
+    const f=fixture(t);
+    f.add("A");f.save();
+    const initial=fs.readFileSync(f.file,"utf8"),next={...f.state(),revision:2};
+    let attempts=0,actions=0;
+    const restore=inject(t,"renameSync",(rename,from,to)=>{
+      if(to!==f.file)return rename(from,to);
+      attempts++;
+      if(mode!=="permanent" && attempts>1)return rename(from,to);
+      if(mode==="foreign")write(to,{revision:99});
+      if(mode==="lock")write(f.lock,{pid:process.pid,token:"next"});
+      if(mode==="tamper")write(from,{revision:100});
+      if(mode==="ambiguous")rename(from,to);
+      throw Object.assign(failure(mode==="full"?"ENOSPC":mode==="busy"?"EBUSY":"EPERM"),
+        {syscall:"rename",path:from,dest:to});
+    });
+    const faults=new QueueFaults();
+    try {
+      const commit=exclusiveQueue(f.file,(path,owner)=>{
+        actions++;
+        faults.scope={phase:"refresh",id:"A",commit:"confirmed"};
+        saveQueue(path,next,owner);
+      },undefined,faults);
+      if(mode==="transient" || mode==="busy"){
+        await commit;
+        assert.deepEqual(f.state(),next);
+        assert.equal(faults.primary,null);
+        assert.equal(attempts,2);
+      }else{
+        await assert.rejects(commit);
+        if(mode==="foreign")assert.equal(f.state().revision,99);
+        else if(mode==="ambiguous")assert.deepEqual(f.state(),next);
+        else assert.equal(fs.readFileSync(f.file,"utf8"),initial);
+        if(mode==="lock")assert.equal(read(f.lock).token,"next");
+        if(mode==="permanent")assert.ok(attempts>1 && attempts<=5);
+        else assert.equal(attempts,1);
+      }
+      assert.equal(actions,1);
+    }finally{restore();}
+  });
 }
 
 function check(f,result,expected) {

@@ -4,7 +4,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { admissionError, excluded, requireProof, validId, verifyParentReceipt } from "./deferred-admission.mjs";
 import { queueConflict } from "../../src/app/studio-wave.js";
 import {
-  canonical, digest, git, native, parse, present, projectTip, sha, snapshot, verdict, verifyManualDelta,
+  canonical, digest, git, landingBatch, native, parse, present, projectTip, sha, snapshot, verdict, verifyManualDelta,
   verifyPatch, workerCheckpoint, workerId
 } from "./queue-wake.mjs";
 
@@ -490,8 +490,10 @@ function landed(task,row,events,tip,paths,history) {
     const m=p.manual_integration;
     requireProof(m?.run===run && m.base===row.base_commit && m.head===head && text(m.evidence?.trim()) &&
       m.acceptance===parse(row.acceptance_results).status && sha(m.worker) && p.already_landed?.at(-1)===m.worker &&
-      workerCheckpoint(tip.call,row)===m.worker,"cross_manual");
-    const changed=verifyManualDelta(tip.call,m);
+      (tip.manual || workerCheckpoint(tip.call,row)===m.worker),"cross_manual");
+    // A manual batch checks the current ref (or its exact retirement receipt)
+    // on every proof. Never memoize the consumer's permitted paths.
+    const changed=tip.manual ? tip.manual(id,m,row) : verifyManualDelta(tip.call,m);
     requireProof(changed.every(path=>paths.some(owned=>path===owned || path.startsWith(owned+"/"))),"cross_scope");
     checkpoint=m.worker;
   } else {
@@ -757,6 +759,10 @@ export function reviewGraph(file,task,approved,files=new Map(),queue) {
   return approved || {...doc,cwd:task.cwd};
 }
 
+// Per reader lifetime, no persistence or inherited approval. Only immutable
+// commit triples are shared. Each graph reopens Git, checks live heads, refs,
+// configuration, objects, evidence and SQL, including at the create boundary.
+const crossDeltas=new WeakMap();
 function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
   requireProof(canonical(file)===file && same(plan.cwd,approved.cwd) && validId(task.id) &&
     equal(approved.depends_on,task.depends_on) && !task.manual_check,"cross_registration");
@@ -784,9 +790,12 @@ function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
       Number.isSafeInteger(row.policy_revision) && row.policy_revision>=0,"cross_policy");
   }
   const tips=new Map(),proofs=new Map(),documents=new Map([[task.id,approved]]);
+  let deltas=crossDeltas.get(io);
+  if(!deltas || deltas.size>queue.tasks.length)crossDeltas.set(io,deltas=new Map());
   const getTip=cwd=>{
     const path=canonical(cwd,true);
-    if (!tips.has(path)) tips.set(path,projectTip(path,io));
+    if (!tips.has(path)) tips.set(path,present(join(path,".git"))
+      ? landingBatch(path,io,deltas,workers) : projectTip(path,io));
     return tips.get(path);
   };
   const root=getTip(plan.cwd);
@@ -941,8 +950,11 @@ function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
   })),"brief_dependencies_mismatch");
   const targets=[];
   for (const [cwd,tip] of tips) {
-    const now=projectTip(cwd,io);
-    requireProof(now.head===tip.head && now.branch===tip.branch,"cross_moved");
+    if(tip.finish)tip.finish();
+    else {
+      const now=projectTip(cwd,io);
+      requireProof(now.head===tip.head && now.branch===tip.branch,"cross_moved");
+    }
     targets.push({cwd,head:tip.head,branch:tip.branch});
   }
   function confirm() {

@@ -790,8 +790,8 @@ function approvalEvent(auth,id,sha256,io,source,previous) {
   }
   const replies=new Map();
   const inspection={...io,
-    git(cwd,args,binary) {
-      const result=(io.git ?? git)(cwd,args,binary);
+    git(cwd,args,binary,input) {
+      const result=(io.git ?? git)(cwd,args,binary,input);
       if (args[0]==="rev-parse" && args[1]==="HEAD") {
         const root=native(cwd);
         const current=result.stdout?.trim();

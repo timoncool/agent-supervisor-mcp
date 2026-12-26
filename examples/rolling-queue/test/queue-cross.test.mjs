@@ -352,6 +352,51 @@ for (const state of ["retired","different attempt","recreated branch","wrong che
   });
 }
 
+test("rolling CROSS reuses only verified immutable deltas; scope, refs and objects stay live",t=>{
+  const f=fixture(t,false);
+  const {task,w}=manual(f,{local:true});
+  const child=f.job("child",{deps:["manual"]});
+  write(join(f.dir,"index.json"),f.index);
+  fs.mkdirSync(join(f.cwd,".git"));
+  write(f.file,f.queue);
+  write(f.file+".wake.json",f.auth);
+  const auth=permission(f.file);
+  let diffReads=0,objectChecks=0,ref=checkpoint,lost=false,conf="core.filemode=false";
+  const git=f.io.git;
+  f.io.git=(cwd,args,binary,input)=>{
+    if(args[0]==="for-each-ref") return {status:0,stdout:"refs/heads/worker/"+w.id+" "+ref};
+    if(args[0]==="config") return {status:0,stdout:conf};
+    if(args[0]==="cat-file"){
+      objectChecks++;
+      const lines=input.trim().split("\n").map(id=>id.includes(":") ? tree+" tree" : id+" commit");
+      return {status:0,stdout:lost ? "missing" : lines.join("\n")};
+    }
+    if(args.includes("--name-only"))diffReads++;
+    return git(cwd,args,binary,input);
+  };
+  const scan=()=>{
+    const log={states:{},events:[]};
+    scanJournal(auth,f.queue,new Map(),f.sessions,f.io,new Set(["manual"]),new Map(),log,[child]);
+    return log.states.child;
+  };
+  const first=scan();
+  assert.equal(first.state,"approved",JSON.stringify(first));
+  assert.deepEqual(scan(),first);
+  assert.equal(diffReads,1,"second proof repeated immutable delta");
+  assert.equal(objectChecks,2);
+  assert.equal(f.reads.filter(id=>id===w.id).length,2);
+  task.owned_paths=["other.txt"];
+  assert.notEqual(scan().state,"approved");
+  task.owned_paths=["manual.txt"];
+  ref=newer;
+  assert.notEqual(scan().state,"approved");
+  ref=checkpoint;lost=true;
+  assert.notEqual(scan().state,"approved");
+  lost=false;conf="core.filemode=true";
+  assert.deepEqual(scan(),first);
+  assert.equal(diffReads,2);
+});
+
 test("local retained failure removes only its own reservation for this consumer",async t=>{
   const f=fixture(t);
   const {task}=manual(f,{local:true});
@@ -1106,6 +1151,29 @@ async function signedGraph(t,independent,kind,exact=false) {
   }
   return {...f,...sql,original,proofPath,id,path,graph,entry,publication,receipt,starts,publish,dispatch};
 }
+
+test("signed publication preserves stdin for batch Git checks through one actual create",async t=>{
+  const f=await signedGraph(t,false,"source");
+  fs.mkdirSync(join(f.source,".git"));
+  const original=f.io.git,inputs=[];
+  const batched=(cwd,args,binary,input)=>{
+    if(args[0]==="for-each-ref")return {status:0,stdout:"refs/heads/worker/worker-manual "+checkpoint};
+    if(args[0]==="config")return {status:0,stdout:"core.filemode=false"};
+    if(args[0]==="cat-file" && args[1].startsWith("--batch-check")){
+      inputs.push(input);
+      const lines=(input??"").trim().split("\n");
+      return {status:0,stdout:lines.map(id=>id.includes(":") ? tree+" tree" : id+" commit").join("\n")};
+    }
+    return original(cwd,args,binary,input);
+  };
+  f.publication.git=f.io.git=batched;
+  const reply=await f.publish();
+  assert.ok(inputs.length>0 && inputs.every(input=>input?.includes(checkpoint)),JSON.stringify({inputs,reply}));
+  assert.equal(f.starts.length,1,JSON.stringify(reply));
+  assert.equal(digest(f.approval(f.id)),f.entry.stage_sha256);
+  const result=await f.dispatch(f.starts[0]);
+  assert.deepEqual(f.calls,["probe:"+f.id,f.id],JSON.stringify(result));
+});
 
 for (const independent of [false,true]) for (const kind of ["source","reservation","document","history"]) {
   test("SQL QA to delivery, probe and single create: "+kind+" independent="+independent,async t=>{
