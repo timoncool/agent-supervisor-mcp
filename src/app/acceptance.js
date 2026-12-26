@@ -161,6 +161,15 @@ function spawnAcceptanceShell(cwd, env) {
   // user's startup file must not switch off the acceptance failure flags.
   delete shellEnv.BASH_ENV;
   delete shellEnv.ENV;
+  // MSYS treats e.g. -DCMAKE_CXX_FLAGS=/utf-8 as a path below Git's
+  // installation. Exclude compiler option values, not real path arguments.
+  if (process.platform === "win32" && shellEnv.MSYS2_ARG_CONV_EXCL !== "*") {
+    shellEnv.MSYS2_ARG_CONV_EXCL = [
+      shellEnv.MSYS2_ARG_CONV_EXCL,
+      "-DCMAKE_C_FLAGS=/", "-DCMAKE_CXX_FLAGS=/",
+      "-DOpenMP_C_FLAGS=/", "-DOpenMP_CXX_FLAGS=/"
+    ].filter(Boolean).join(";");
+  }
   return spawnProcess(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-s"], {
     cwd,
     env: shellEnv,
