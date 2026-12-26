@@ -1201,6 +1201,33 @@ test("rolling exact probe cannot use the journal reply at create if a parent ver
   assert.equal(f.row("consumer").worker_id,undefined);
 });
 
+test("one slow stale probe cannot starve an exact CROSS approval on every owner tick",async t=>{
+  const f=fixture(t,false);
+  f.job("old",{probe:true});
+  await f.run();
+  assert.deepEqual(f.calls,["probe:old","old"]);
+  f.queue.deferred_probes=f.state().deferred_probes;
+  f.queue.tasks.pop();
+  f.workers.pop();
+  f.calls.length=0;
+  const {w}=manual(f,{local:true});
+  f.job("old",{deps:["manual"],probe:true});
+  f.register("old",{qa_key:"0".repeat(64)});
+  f.job("exact",{deps:["manual"]});
+  // Charge more than one foreground slice for the parent, without a wall clock race.
+  let now=0;
+  t.mock.method(performance,"now",()=>now);
+  const cli=f.io.cli;
+  f.io.cli=(tool,args)=>{
+    if(tool==="get_worker" && args.task_id===w.id)now+=300;
+    return cli(tool,args);
+  };
+  await f.run();
+  assert.deepEqual(f.calls,["exact"]);
+  assert.equal(f.row("old").worker_id,undefined);
+  assert.equal(f.row("exact").worker_id,"worker-exact");
+});
+
 test("a reserved CROSS candidate cannot consume foreground proof work ahead of an independent coder",async t=>{
   const f=fixture(t,false);
   const {w}=manual(f,{local:true});

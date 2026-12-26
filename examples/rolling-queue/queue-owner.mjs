@@ -1028,12 +1028,21 @@ function journalScheduler(auth,io) {
     // FLOW has its own live reservation evaluator and must not use this hint.
     const reserved=auth.independentFlow ? [] : queue.tasks.filter(row=>
       row.status==="running" || row.status==="issuing" || (row.status==="done" && workerId(row)));
+    function priority(task,doc) {
+      if(reserved.some(row=>queueConflict(row,task)))return 4;
+      if(!doc?.approved)return 3;
+      const state=log.states[task.id];
+      // A passed probe is history for an ID, not evidence for a replacement
+      // approval. A stale graph can consume the entire slice on every tick.
+      // Prefer current exact preflights as well as current refreshed ones.
+      const current=!state || (state.state==="approved" || state.state==="qa") &&
+        (doc.qa_key===undefined || doc.qa_key===state.key);
+      if(current && (doc.preflight_id || task.admission?.preflight_id || passed.has(task.id)))return -1;
+      if(current && (ready.has(task.id) || state?.state==="approved"))return 0;
+      return task.status==="pending"?1:2;
+    }
     const allowed=scan(queue.tasks,(task,doc)=>jobs.push({
-      id:task.id,priority:reserved.some(row=>queueConflict(row,task)) ? 4 :
-        doc?.approved && (passed.has(task.id) || task.admission?.preflight_id) &&
-        log.states[task.id]?.state==="approved" ? -1 :
-        ready.has(task.id)?0:doc?.approved ? task.status==="pending"?1:2:3,
-      age:last.get(task.id)??0
+      id:task.id,priority:priority(task,doc),age:last.get(task.id)??0
     }));
     const queuedIds=new Set(jobs.map(j=>j.id));
     for(const id of ready)if(!queuedIds.has(id))ready.delete(id);

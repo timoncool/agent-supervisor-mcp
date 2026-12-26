@@ -182,6 +182,51 @@ function fixture(t,ids,probeCommands=()=>["node --version"]) {
     final,tmp,decision,prepare,freeze,publish,complete,land,start,stop,calls,starts,keys,probes,workers,owners};
 }
 
+async function exactIntake(t,ids) {
+  const f=fixture(t,ids);
+  f.queue.maxAwaitingLead=3;
+  f.queue.provider_limits.codex=8;
+  const entries=[];
+  for(const task of f.queue.tasks) {
+    task.owned_paths=[task.id+".txt"];
+    const plan={...read(task.brief),owned_paths:task.owned_paths};
+    const {id}=f.io.cli("preflight_worker",plan);
+    write(task.brief,{...plan,preflight_id:id});
+  }
+  f.calls.length=0;
+  write(f.file,f.queue);
+  await f.prepare();
+  for(const id of ids)entries.push(f.freeze(id,{preflight_id:"probe-"+id,refresh:undefined}));
+  return {f,entries};
+}
+
+test("initial exact approvals fill eight writers and replace one without waiting for review",timeout,async t=>{
+  const ids=Array.from({length:9},(_,i)=>"exact"+i);
+  const {f,entries}=await exactIntake(t,ids);
+  f.publish(1,entries);
+  f.start();
+  await until(()=>f.calls.length>=8 || entries.some(e=>f.view(e.id)?.reason==="invalid_decision"));
+  assert.equal(f.calls.length,8,JSON.stringify(f.view(ids[0])));
+  assert.equal(new Set(f.calls).size,8);
+  const first=f.calls[0];
+  f.complete(first);
+  await until(()=>f.calls.length===9);
+  assert.deepEqual(f.calls.toSorted(),ids);
+  assert.equal(f.row(first).status,"done");
+  assert.equal(f.workers.filter(w=>w.status==="running").length,8);
+  for(const id of ids)assert.equal(f.row(id).admission.preflight_id,"probe-"+id);
+});
+
+test("an initial exact decision cannot substitute a different preflight",timeout,async t=>{
+  const {f}=await exactIntake(t,["wrong"]);
+  const entry=f.freeze("wrong",{preflight_id:"other",refresh:undefined});
+  f.publish(1,[entry]);
+  f.start();
+  await until(()=>f.view("wrong")?.phase==="hold");
+  assert.equal(fs.existsSync(f.final("wrong")),false);
+  assert.deepEqual(f.calls,[]);
+});
+
 test("12 awaiting / 8 codex: ordinary live admission matches its persisted receipt before create",timeout,async t=>{
   const f=fixture(t,["plain","explicit"]);
   f.queue.maxAwaitingLead=12;

@@ -106,7 +106,9 @@ function document(auth,queue,task,entry,path) {
   catch { throw new DeliveryError("invalid_decision"); }
   if (task.admission_history!==undefined && doc?.approved===false && doc.id===task.id &&
       doc.qa_key===entry.qa_key && native(doc.queue)===auth.file) throw new DeliveryError("qa_denied");
-  const exactProbe=task.admission_history!==undefined && doc?.refresh===undefined;
+  // Initial admissions may already have a verified preflight. The wire
+  // format is a strict choice, not a requirement to submit a second probe.
+  const exactProbe=doc?.refresh===undefined;
   const fields=["dependency_projects","decision_dependencies"].filter(key=>Object.hasOwn(doc,key));
   check(exact(doc,["approved id queue cwd brief brief_sha256 base_ref runner model owned_paths depends_on",
     "acceptance context_sha256 writable_roots qa_key",exactProbe ? "preflight_id" : "refresh",...fields].join(" ")) &&
@@ -121,6 +123,14 @@ function document(auth,queue,task,entry,path) {
     Array.isArray(doc.context_sha256) && doc.context_sha256.every(hex),"invalid_decision");
   if (exactProbe) {
     check(validId(doc.preflight_id),"invalid_decision");
+    if (task.admission_history===undefined) {
+      const source=readFileSync(canonical(task.brief));
+      check(digest(source)===doc.brief_sha256,"digest_conflict");
+      const plan=decode(source);
+      check(plan?.preflight_id===doc.preflight_id &&
+        plan.workspace?.base_ref===doc.base_ref,"invalid_decision");
+      reviewGraph(auth.file,task,doc,new Map(),queue);
+    }
     return doc;
   }
   const refresh=doc.refresh;
