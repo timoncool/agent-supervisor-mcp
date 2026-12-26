@@ -763,6 +763,12 @@ export function reviewGraph(file,task,approved,files=new Map(),queue) {
 // commit triples are shared. Each graph reopens Git, checks live heads, refs,
 // configuration, objects, evidence and SQL, including at the create boundary.
 const crossDeltas=new WeakMap();
+// The three publication passes wrap Git and SQL independently. Keep only
+// their content-addressed deltas together, never a proof or live reply.
+const publicationReader=Symbol("publicationReader");
+export function publicationReads(io) {
+  return {...io,[publicationReader]:{}};
+}
 function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
   requireProof(canonical(file)===file && same(plan.cwd,approved.cwd) && validId(task.id) &&
     equal(approved.depends_on,task.depends_on) && !task.manual_check,"cross_registration");
@@ -790,8 +796,9 @@ function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
       Number.isSafeInteger(row.policy_revision) && row.policy_revision>=0,"cross_policy");
   }
   const tips=new Map(),proofs=new Map(),documents=new Map([[task.id,approved]]);
-  let deltas=crossDeltas.get(io);
-  if(!deltas || deltas.size>queue.tasks.length)crossDeltas.set(io,deltas=new Map());
+  const reader=io[publicationReader] ?? io;
+  let deltas=crossDeltas.get(reader);
+  if(!deltas || deltas.size>queue.tasks.length)crossDeltas.set(reader,deltas=new Map());
   const getTip=cwd=>{
     const path=canonical(cwd,true);
     if (!tips.has(path)) tips.set(path,present(join(path,".git"))

@@ -1152,11 +1152,38 @@ async function signedGraph(t,independent,kind,exact=false) {
   return {...f,...sql,original,proofPath,id,path,graph,entry,publication,receipt,starts,publish,dispatch};
 }
 
+test("publication refuses disappearing objects even after a warm first pass",async t=>{
+  const f=await signedGraph(t,false,"source");
+  fs.mkdirSync(join(f.source,".git"));
+  const git=f.publication.git;
+  let batches=0,deltas=0;
+  f.publication.git=(cwd,args,binary,input)=>{
+    if(args.includes("--first-parent"))deltas++;
+    if(args[0]==="for-each-ref")return {status:0,stdout:"refs/heads/worker/worker-manual "+checkpoint};
+    if(args[0]==="config")return {status:0,stdout:"core.filemode=false"};
+    if(args[0]==="cat-file" && args[1].startsWith("--batch-check")){
+      batches++;
+      if(batches===2)return {status:0,stdout:checkpoint+" missing"};
+      return {status:0,stdout:input.trim().split("\n").map(id=>id.includes(":") ? tree+" tree" : id+" commit").join("\n")};
+    }
+    return git(cwd,args,binary,input);
+  };
+  const result=await f.publish();
+  assert.equal(result.ok,false);
+  assert.equal(batches,2);
+  assert.equal(deltas,1);
+  assert.equal(f.starts.length,0);
+  assert.equal(fs.existsSync(f.approval(f.id)),false);
+  assert.equal(fs.existsSync(f.path),true);
+});
+
 test("signed publication preserves stdin for batch Git checks through one actual create",async t=>{
   const f=await signedGraph(t,false,"source");
   fs.mkdirSync(join(f.source,".git"));
   const original=f.io.git,inputs=[];
+  let deltas=0;
   const batched=(cwd,args,binary,input)=>{
+    if(args.includes("--first-parent"))deltas++;
     if(args[0]==="for-each-ref")return {status:0,stdout:"refs/heads/worker/worker-manual "+checkpoint};
     if(args[0]==="config")return {status:0,stdout:"core.filemode=false"};
     if(args[0]==="cat-file" && args[1].startsWith("--batch-check")){
@@ -1168,7 +1195,8 @@ test("signed publication preserves stdin for batch Git checks through one actual
   };
   f.publication.git=f.io.git=batched;
   const reply=await f.publish();
-  assert.ok(inputs.length>0 && inputs.every(input=>input?.includes(checkpoint)),JSON.stringify({inputs,reply}));
+  assert.ok(inputs.length>=2 && inputs.every(input=>input?.includes(checkpoint)),JSON.stringify({inputs,reply}));
+  assert.equal(deltas,1);
   assert.equal(f.starts.length,1,JSON.stringify(reply));
   assert.equal(digest(f.approval(f.id)),f.entry.stage_sha256);
   const result=await f.dispatch(f.starts[0]);

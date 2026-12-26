@@ -13,7 +13,7 @@ import { runQueue } from "./supervisor-autoreview.mjs";
 import { baseHead } from "./deferred-auto.mjs";
 import { admissionError, batchHash, pollProbe, inspectAdmission, validReceiptId, executionEvidence, excluded, probeRecords, requireProof, unknownCreatePlan, validId, verifyPublication } from "./deferred-admission.mjs";
 import { probeStarter } from "./deferred-reprobe.mjs";
-import { proveGraph, requiresGraph, reservationParents, reviewGraph, specialParent } from "./queue-cross.mjs";
+import { proveGraph, publicationReads, requiresGraph, reservationParents, reviewGraph, specialParent } from "./queue-cross.mjs";
 import { prepareBrief, workerPayload } from "./brief-tools.mjs";
 import { lookupBaseActivity, queueGate, withQueueCommitCheck, proofReason, QueueFaults, queueStep } from "./queue-state.mjs";
 import { recoverySource, renewalEntry } from "./queue-approval-delivery.mjs";
@@ -775,6 +775,15 @@ function approvalEvent(auth,id,sha256,io,source,previous) {
     requireProof(hex(approved.qa_key) && present(approvalPath(auth,id+".graph")),"cross_review");
   const pair=live(auth,task,io);
   const seed=registered(auth,task,pair);
+  // A digest embedded in the exact signed brief and a different digest
+  // in its decision cannot be repaired by polling Git or waiting for a
+  // worker. Distinguish that immutable contradiction from live file drift.
+  if (source && approved.brief_sha256===seed.brief_sha256) {
+    requireProof(Array.isArray(approved.context_sha256) &&
+      seed.plan.context.files.length===approved.context_sha256.length &&
+      seed.plan.context.files.every((item,i)=>item.sha256===undefined ||
+        item.sha256===approved.context_sha256[i]),"stage_context_mismatch");
+  }
   const scope=packagePaths(task,seed.plan,approved);
   const {plan}=seed;
   const view=publicationView(queue,id,sha256,scope,plan,approved);
@@ -849,6 +858,7 @@ function approvalEvent(auth,id,sha256,io,source,previous) {
 }
 
 function publish(auth,id,stage,sha256,io) {
+  io=publicationReads(io);
   requireProof(validId(id) && validId(stage) && /^[A-Za-z0-9_-]{1,100}$/.test(stage) && hex(sha256),"invalid_stage");
   const dir=canonical(auth.file+".approvals",true);
   const path=join(dir,id+"-"+stage+".tmp");
@@ -2966,6 +2976,9 @@ export async function queueOwner(argv,io={}) {
       "unsupported","release_unverified","handoff_unconfirmed","dispatcher_changed"];
     const reason=proofReason(error);
     result={ok:false,error:known.includes(reason) ? reason : "owner_unverified"};
+    if (mode==="--publish-approval" && ["stage_context_mismatch","approval_mismatch",
+      "manual_object_unavailable","cross_drift","cross_identity","context_changed"].includes(reason))
+      result.proof=reason;
     if (mode===undefined || mode==="--handoff") result.fault=new QueueFaults().capture(error);
   } finally {
     if (ticket && file) {
@@ -2977,6 +2990,7 @@ export async function queueOwner(argv,io={}) {
     }
   }
   return {ok:result.ok,error:result.error,...(result.fault ? {fault:result.fault} : {}),
+    ...(result.proof ? {proof:result.proof} : {}),
     ...(result.handoff ? {handoff:result.handoff} : {}),
     ...(result.summary?.flow ? {flow:result.summary.flow} : {})};
 }

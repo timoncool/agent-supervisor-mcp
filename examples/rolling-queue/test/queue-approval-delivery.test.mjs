@@ -1201,6 +1201,46 @@ test("redirected approvals cannot supply a stage",timeout,async t=>{
   assert.deepEqual(f.calls,[]);
 });
 
+test("delivery isolates stale embedded context without retrying owner or holding a neighbor",timeout,async t=>{
+  const f=fixture(t,["stale","ready"]);
+  for(const task of f.queue.tasks) task.phase="pending";
+  write(f.file,f.queue);
+  const brief=f.row("stale").brief,plan=read(brief);
+  plan.context.files[0].sha256="f".repeat(64);
+  write(brief,plan);
+  await f.prepare();
+  const stale=f.freeze("stale"),ready=f.freeze("ready");
+  f.publish(1,[stale,ready]);
+  f.start();
+  await until(()=>f.view("ready")?.phase==="issued");
+  await f.stop();
+  f.start();
+  await until(()=>f.view("ready")?.phase==="issued" && fs.existsSync(f.lease));
+  await f.stop();
+  assert.equal(f.view("stale").reason,"stage_context_mismatch");
+  assert.equal(f.view("stale").attempts,1);
+  assert.equal(sum(f.tmp(stale)),stale.stage_sha256);
+  assert.equal(fs.existsSync(f.final("stale")),false);
+  assert.deepEqual(f.calls,["probe:ready","ready"]);
+});
+
+test("publication distinguishes a changed revision from an owner outage and recovers on new evidence",timeout,async t=>{
+  const f=fixture(t,["one"]);
+  await f.prepare();
+  const old=fs.readFileSync(f.input);
+  const entry=f.freeze("one");
+  write(f.input,"drift");
+  f.publish(1,[entry]);
+  f.start();
+  await until(()=>f.view("one")?.phase==="retry");
+  assert.equal(f.view("one").reason,"approval_mismatch");
+  assert.equal(fs.existsSync(f.final("one")),false);
+  assert.deepEqual(f.calls,[]);
+  fs.writeFileSync(f.input,old);
+  await until(()=>f.view("one")?.phase==="issued");
+  assert.deepEqual(f.calls,["probe:one","one"]);
+});
+
 for (const change of ["pinned_base","ancestry","context","session","revision"]) {
   test("no publication with stale "+change,timeout,async t=>{
     const f=fixture(t,["one"]);

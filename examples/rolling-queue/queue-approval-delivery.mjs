@@ -340,7 +340,7 @@ function record(row,view,generation) {
   const {evidence,...status}=view;
   Object.assign(row,status);
   if (["invalid_decision","invalid_refresh","digest_conflict","ambiguous_files","decision_conflict",
-    "final_missing","publication_unknown"].includes(view.reason)) row.rejected=generation;
+    "final_missing","publication_unknown","stage_context_mismatch"].includes(view.reason)) row.rejected=generation;
   if (["published","signalled","accepted","admitted","issued","recover","waiting"].includes(view.phase)) row.published=true;
   if (view.phase==="signalled") row.signalled=true;
   if (["admitted","issued"].includes(view.phase)) row.admitted=true;
@@ -490,8 +490,10 @@ async function service(file,lease,io) {
               row.denied_key=entry.qa_key;
               record(row,{phase:"hold",reason:"renewal_unverified"},generation);
             }
+            else if (reply.proof==="stage_context_mismatch")
+              record(row,{phase:"hold",reason:reply.proof},generation);
             else record(row,{phase:"retry",reason:reply.error==="owner_unverified" ?
-              "owner_unverified" : "publication_failed"},generation);
+              reply.proof ?? "owner_unverified" : "publication_failed"},generation);
           }
           save();
         }
