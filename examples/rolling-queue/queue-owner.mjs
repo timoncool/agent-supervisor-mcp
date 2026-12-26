@@ -1051,7 +1051,13 @@ function journalScheduler(auth,io) {
       if(current && (ready.has(task.id) || state?.state==="approved"))return 0;
       return task.status==="pending"?1:2;
     }
-    const allowed=scan(queue.tasks,(task,doc)=>jobs.push({
+    // A held base cannot start new work. Do not spend a whole foreground
+    // slice proving a graph that will change on release. Never delay an
+    // existing probe receipt or an active worker; other roots run normally.
+    const paused=task=>!auth.independentFlow && queue.auto_bases?.some(b=>
+      (b.phase==="draining" || b.phase==="held") && native(b.cwd)===native(task.cwd)) &&
+      !queue.deferred_probes?.some(p=>p.id===task.id && ["claimed","probing"].includes(p.state));
+    const allowed=scan(queue.tasks,(task,doc)=>!paused(task) && jobs.push({
       id:task.id,priority:priority(task,doc),age:last.get(task.id)??0
     }));
     const queuedIds=new Set(jobs.map(j=>j.id));
@@ -1062,7 +1068,7 @@ function journalScheduler(auth,io) {
       const row=queue.tasks.find(t=>t.id===id);
       last.set(id,++sequence);
       ready.delete(id);
-      if(!row || !["pending","deferred"].includes(row.status))return;
+      if(!row || !["pending","deferred"].includes(row.status) || paused(row))return;
       const checked=scan([row]);
       if(!checked.has(id))return;
       if(foreground)allowed.add(id);
@@ -1620,6 +1626,24 @@ function checkBoundary(auth,io) {
   checkAttempts(auth,io,queue,liveSessions(auth,io,queue));
 }
 
+// A completed historical host verdict is evidence of termination only.
+// Do not clear the CLI stale bit, accept the work or release its paths.
+export function staleTerminal(task,row,result) {
+  const a=result.acceptance,b=result.base_behind;
+  if (a?.stale!==true || row.status!=="completed" || row.claimed ||
+      row.claim_count!==0 || row.acceptance_event_count!==1 || row.landed_at || row.landed_head ||
+      task.status!=="running" || task.run!==row.run_count || task.base_commit!==row.base_commit ||
+      result.base_commit!==row.base_commit || result.exit_code!==0 ||
+      !Number.isSafeInteger(b?.behind) || b.behind<=0 || b.contains_base!==true ||
+      runtimeAttempt(task,row)!=="passed") return;
+  const sql=verdict(task,row);
+  requireProof(a.configured===true && a.status==="passed" && a.passed===true &&
+    a.run===row.run_count && equal(a.commands,sql.commands) && equal(a.checks,sql.checks),
+    "attempt_unverified");
+  return {ok:false,workerId:row.id,run:row.run_count,acceptance:a,blocked:true,
+    error:"acceptance_stale_base"};
+}
+
 function verifyRuntime(task,row,result) {
   const attempt=runtimeAttempt(task,row);
   const {acceptance}=result;
@@ -1654,6 +1678,7 @@ function checkAttempts(auth,io,queue,data,recovering=false) {
     requireProof((previous===row.run_count || previous+1===row.run_count) &&
       [0,1,true,false].includes(row.claimed) && (row.claimed || row.claim_owner_pid==null) &&
       (!task.worktree_path || native(result.worktree_path)===native(task.worktree_path)),"attempt_unverified");
+    if (recovering && !auth.independentFlow && staleTerminal(task,row,result)) continue;
     if (!row.claimed && row.status!=="queued") verifyRuntime(task,row,result);
   }
 }
@@ -2184,6 +2209,12 @@ export function transport(auth,ticket,io,successor) {
     const parked=inDetachedAcceptance({...row,acceptance},run);
     const coding=["running","queued","starting"].includes(row.status);
     requireProof(coding || !row.claimed,"worker_claimed");
+    const stale=!independent && staleTerminal(task,row,result);
+    if (stale) {
+      if (active) active.resolve(stale);
+      else Object.assign(task,{status:"blocked",phase:"blocked",result:stale});
+      return;
+    }
     if (inherited.has(id) && !row.claimed && row.status!=="queued") verifyRuntime(task,row,result);
     if (!independent && run!==previous && !coding)
       requireProof(Object.hasOwn(row,"current_run") && row.acceptance_event_count!==undefined,"attempt_unverified");

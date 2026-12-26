@@ -802,7 +802,7 @@ function prove(file,queue,task,plan,approved,head,io,auth,files=new Map()) {
   const getTip=cwd=>{
     const path=canonical(cwd,true);
     if (!tips.has(path)) tips.set(path,present(join(path,".git"))
-      ? landingBatch(path,io,deltas,workers) : projectTip(path,io));
+      ? landingBatch(path,io,deltas,workers,data.workers) : projectTip(path,io));
     return tips.get(path);
   };
   const root=getTip(plan.cwd);

@@ -379,15 +379,15 @@ export function projectTip(cwd,io) {
 
 // One root per admission. Only content-addressed deltas survive a batch;
 // references, reachability and the object store are checked again each time.
-export function landingBatch(cwd,io,deltas,workers) {
+export function landingBatch(cwd,io,deltas,workers,rows=[]) {
   const tip=projectTip(cwd,io);
-  const {call}=tip;
+  const {call:read}=tip;
   const refs=new Map(),objects=new Set(),pending=new Map();
   const root=canonical(cwd,true);
   function repository() {
-    const dir=canonical(call(["rev-parse","--path-format=absolute","--git-common-dir"]),true);
+    const dir=canonical(read(["rev-parse","--path-format=absolute","--git-common-dir"]),true);
     const names=workers.filter(validId).map(id=>"refs/heads/worker/"+id);
-    const rows=call(["for-each-ref","--format=%(refname) %(objectname)","refs/replace",...names]);
+    const rows=read(["for-each-ref","--format=%(refname) %(objectname)","refs/replace",...names]);
     const tips=new Map(rows.split(/\r?\n/).map(line=>line.split(" ")));
     requireProof(!present(join(dir,"info","grafts")) && !present(join(dir,"shallow")) &&
       !process.env.GIT_GRAFT_FILE && !process.env.GIT_SHALLOW_FILE &&
@@ -396,7 +396,25 @@ export function landingBatch(cwd,io,deltas,workers) {
     const config=call(["config","--null","--get-regexp","^(core|diff|extensions|submodule|log)\\."],true);
     return {tips,key:digest(JSON.stringify([root,dir,digest(config)]))};
   }
-  let repo;
+  const batchHistory=workers.length>1 && present(join(root,".git"));
+  let repo,parents;
+  function call(args,binary=false,input) {
+    if(batchHistory && !binary && input===undefined && args.length===4 &&
+      args[0]==="merge-base" && args[1]==="--is-ancestor" && sha(args[2]) && sha(args[3])){
+      if(!parents){
+        repo ??= repository();
+        const roots=new Set([tip.head]);
+        for(const row of rows){
+          if(!workers.includes(row.id) || !text(row.project_root) || native(row.project_root)!==root)continue;
+          const checkpoint=row.released_branch ? releasedCheckpoint(row) : repo.tips.get("refs/heads/worker/"+row.id);
+          if(sha(checkpoint))roots.add(checkpoint);
+        }
+        parents=commitEdges(read,[...roots]);
+      }
+      if(reaches(parents,args[3],args[2]))return "";
+    }
+    return read(args,binary,input);
+  }
   function manual(id,m,row) {
     // An out-of-batch ref was not enumerated. Its absence from the map
     // cannot be used as proof that a retired branch is still absent.
@@ -418,7 +436,7 @@ export function landingBatch(cwd,io,deltas,workers) {
     return delta.paths;
   }
   function finish() {
-    if (repo) {
+    if (repo && objects.size) {
       const list=[...objects];
       const available=call(["cat-file","--batch-check=%(objectname) %(objecttype)"],false,list.join("\n")+"\n");
       const lines=available.split(/\r?\n/);
@@ -426,6 +444,8 @@ export function landingBatch(cwd,io,deltas,workers) {
         const [id,type]=line.split(" ");
         return sha(id) && (list[i].includes(":") ? type==="tree" : id===list[i] && ["blob","commit"].includes(type));
       }),"manual_object_unavailable");
+    }
+    if(repo){
       const current=repository();
       requireProof(current.key===repo.key,"manual_history_changed");
       for (const [name,value] of refs) requireProof(current.tips.get(name)===value,"manual_evidence_mismatch");
@@ -434,7 +454,33 @@ export function landingBatch(cwd,io,deltas,workers) {
     requireProof(tip.head===after.head && tip.branch===after.branch,"landing_head_changed");
     for (const [key,delta] of pending) deltas.set(key,delta);
   }
-  return {...tip,manual,finish};
+  return {...tip,call,manual,finish};
+}
+
+// Local to a single proof. A bounded read is an accelerator, never a cutoff:
+// if either commit or any connecting edge is outside it, ask Git directly.
+function commitEdges(read,roots) {
+  const output=read(["rev-list","--parents","--max-count=4096","--stdin"],false,roots.join("\n")+"\n");
+  const edges=new Map();
+  for(const line of output.split(/\r?\n/)){
+    const [id,...parents]=line.split(" ");
+    requireProof(sha(id) && parents.every(sha) && !edges.has(id),"landing_git_unverified");
+    edges.set(id,parents);
+  }
+  return edges;
+}
+
+function reaches(edges,tip,base) {
+  if(!edges.has(base) || !edges.has(tip))return false;
+  const pending=[tip],seen=new Set();
+  while(pending.length){
+    const id=pending.pop();
+    if(id===base)return true;
+    if(seen.has(id))continue;
+    seen.add(id);
+    for(const parent of edges.get(id)??[])pending.push(parent);
+  }
+  return false;
 }
 
 // Manual integration copies the checkpoint's net change, not its commit.

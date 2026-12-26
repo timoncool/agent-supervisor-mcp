@@ -1910,3 +1910,25 @@ test("an active neighbour can edit and run commands without starving the next sl
   assert.ok(!sameReservation([row],[next,next]));
   assert.ok(!sameReservation([{...row,runtime:null}],[{...next,runtime:null}]));
 });
+test("rolling inherited r2 stale CLI settles only as blocked; keeps SQL receipt and cannot approve",async()=>{
+  const {staleTerminal}=await import("../queue-owner.mjs");
+  const id="codex-123",run=2,base_commit="a".repeat(40),commands=["verify"];
+  const task={status:"running",run,worker_id:id,base_commit,cwd:"D:/source",owned_paths:["code"],acceptance:{commands}};
+  const check={run,status:"passed",passed:true,checks:[{command:"verify",exit_code:0,passed:true}]};
+  const worktree_path="F:/work",started_at="2026-01-01",rid="run-"+id+"-2";
+  const row={id,worker:"codex",project_root:task.cwd,worktree_path,started_at,base_commit,phase:null,
+    status:"completed",run_count:run,exit_code:0,claimed:0,claim_count:0,acceptance_event_count:1,
+    acceptance:JSON.stringify(commands),acceptance_results:JSON.stringify(check),acceptance_event:{actor:"supervisor",id:10,seq:20,task_id:id,run_id:rid},
+    current_run:{id:rid,attempt:run,started_at,task_id:id,base_sha:base_commit,worktree_path,
+      branch:"worker/"+id,run_status:"completed",finished_at:"2026-01-02"}};
+  const reply={exit_code:0,base_commit,base_behind:{behind:5,contains_base:true},acceptance:{...check,commands,configured:true,stale:true}};
+  const before=structuredClone({task,row,reply});
+  const result=staleTerminal(task,row,reply);
+  assert.equal(result.error,"acceptance_stale_base");
+  assert.ok(result.blocked && !result.ok && result.acceptance.stale);
+  assert.deepEqual({task,row,reply},before);
+  for(const delta of [{claimed:1},{run_count:3},{acceptance_event:null},{landed_head:base_commit}])
+    assert.equal(staleTerminal(task,{...row,...delta},reply),undefined);
+  assert.equal(staleTerminal(task,row,{...reply,base_behind:{behind:5,contains_base:false}}),undefined);
+  assert.throws(()=>staleTerminal(task,row,{...reply,acceptance:{...reply.acceptance,checks:[]}}),/attempt_unverified/);
+});

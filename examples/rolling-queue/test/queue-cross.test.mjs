@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { syncBuiltinESMExports } from "node:module";
 import { publicationSnapshot, queueOwner, scanJournal } from "../queue-owner.mjs";
 import { runDelivery } from "../queue-approval-delivery.mjs";
-import { snapshot, permission } from "../queue-wake.mjs";
+import { snapshot, permission, git, landingBatch } from "../queue-wake.mjs";
 import { policy } from "../routing.mjs";
 import { buildRuntimeContract, runtimeContractHash } from "../../../src/domain/worker-preflight.js";
 
@@ -1152,6 +1152,46 @@ async function signedGraph(t,independent,kind,exact=false) {
   return {...f,...sql,original,proofPath,id,path,graph,entry,publication,receipt,starts,publish,dispatch};
 }
 
+test("batch reads exact commit edges once, never mixing unrelated tips or guessing missing parents",t=>{
+  const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),"check-cross-dag-")));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const run=(...args)=>{
+    const r=git(root,args);
+    assert.equal(r.status,0,r.stderr);
+    return r.stdout.trim();
+  };
+  run("init","-q","-b","main");
+  function commit(message){
+    run("-c","user.name=test","-c","user.email=test@invalid","-c","commit.gpgsign=false",
+      "commit","--allow-empty","-q","-m",message);
+    return run("rev-parse","HEAD");
+  }
+  const base=commit("root"),a=commit("main");
+  run("checkout","-qb","other",base);
+  const b=commit("sibling");
+  run("checkout","-q","main");
+  run("-c","user.name=test","-c","user.email=test@invalid","-c","commit.gpgsign=false",
+    "merge","-q","--no-ff","other","-m","join");
+  const head=run("rev-parse","HEAD");
+  const calls=[];
+  const io={git:(cwd,args,binary,input)=>{
+    calls.push(args[0]); return git(cwd,args,binary,input);
+  }};
+  const tip=landingBatch(root,io,new Map(),["left","right"]);
+  for(const [from,to] of [[base,head],[a,head],[b,head],[base,a],[base,b]]){
+    assert.equal(tip.call(["merge-base","--is-ancestor",from,to]),"");
+  }
+  assert.equal(calls.filter(x=>x==="merge-base").length,0);
+  assert.equal(calls.filter(x=>x==="rev-list").length,1);
+  assert.throws(()=>tip.call(["merge-base","--is-ancestor",a,b]));
+  assert.throws(()=>tip.call(["merge-base","--is-ancestor",head,a]));
+  assert.equal(calls.filter(x=>x==="merge-base").length,2);
+  tip.finish();
+  const broken=landingBatch(root,{git:(cwd,args,...rest)=>args[0]==="rev-list"?
+    {status:0,stdout:head+" "+base+"\n"+base+" corrupt\n"}:git(cwd,args,...rest)},new Map(),["left","right"]);
+  assert.throws(()=>broken.call(["merge-base","--is-ancestor",base,head]));
+});
+
 test("publication refuses disappearing objects even after a warm first pass",async t=>{
   const f=await signedGraph(t,false,"source");
   fs.mkdirSync(join(f.source,".git"));
@@ -1175,6 +1215,44 @@ test("publication refuses disappearing objects even after a warm first pass",asy
   assert.equal(f.starts.length,0);
   assert.equal(fs.existsSync(f.approval(f.id)),false);
   assert.equal(fs.existsSync(f.path),true);
+});
+
+for (const phase of ["draining","held"]) test("base "+phase+" defers idle CROSS only; active, probe and other project stay observable",async t=>{
+  const {registerHooks}=await import("node:module");
+  const hook=registerHooks({load(url,ctx,next){
+    const mod=next(url,ctx);
+    return url.endsWith("queue-owner.mjs?baseScheduler") ?
+      {...mod,source:mod.source+"\nexport {journalScheduler};"} : mod;
+  }});
+  let scheduler;
+  try { scheduler=(await import("../queue-owner.mjs?baseScheduler")).journalScheduler; }
+  finally { hook.deregister(); }
+  const {permission}=await import("../queue-wake.mjs");
+  const f=fixture(t,false);
+  manual(f,{local:true});
+  f.job("idle",{deps:["manual"]});
+  f.job("liveProbe",{deps:["manual"],probe:true});
+  const active=f.job("active");
+  Object.assign(active,{worker_id:"worker-active",status:"running",run:1});
+  f.auth.bindings.push({cwd:f.source,session_id:"source-session",policy_revision:0});
+  f.job("neighbor",{path:f.source});
+  f.queue.auto_bases=[{cwd:f.cwd,phase}];
+  f.queue.deferred_probes=[{id:"liveProbe",state:"probing",probe_id:"actual-probe"}];
+  write(f.file,f.queue);write(f.file+".wake.json",f.auth);write(join(f.dir,"index.json"),f.index);
+  const auth=permission(f.file);
+  const s=scheduler(auth,f.io),owner={check(){}};
+  t.after(()=>s.cancel());
+  const update=()=>s.update(f.queue,new Map(),f.sessions,owner,new Set(["manual"]),new Map());
+  const states=()=>read(join(f.file+".qa",auth.versionHash+".events")).states;
+  assert.ok(update().has("neighbor"));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(states().active.worker_id,"worker-active");
+  assert.equal(states().liveProbe.state,"approved");
+  assert.equal(states().idle,undefined);
+  f.queue.auto_bases=[];
+  update();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(states().idle.state,"approved");
 });
 
 test("signed publication preserves stdin for batch Git checks through one actual create",async t=>{
