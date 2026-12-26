@@ -101,7 +101,31 @@ export function permission(path) {
 }
 
 export function activeQueue(auth) {
-  const queue=read(auth.file);
+  return validateActiveQueue(read(auth.file));
+}
+
+// One read-only view per delivery client. Reopen the canonical file every
+// time, including before and after publication. No mtime, ID or hash shortcut:
+// only exactly the bytes already parsed and validated can reuse the view.
+// SQL, receipts, permissions, stages and the manifest are never cached here.
+export function deliveryQueueReader() {
+  let previous;
+  return auth=>{
+    const bytes=readFileSync(canonical(auth.file));
+    if(previous?.file===auth.file && previous.bytes.equals(bytes))return previous.queue;
+    const queue=validateActiveQueue(parse(bytes));
+    const stack=[queue];
+    while(stack.length){
+      const obj=stack.pop();
+      for(const value of Object.values(obj))if(value && typeof value==="object")stack.push(value);
+      Object.freeze(obj);
+    }
+    previous={file:auth.file,bytes,queue};
+    return queue;
+  };
+}
+
+function validateActiveQueue(queue) {
   requireProof(Array.isArray(queue.tasks) && queue.tasks.length &&
     new Set(queue.tasks.map(t=>t.id.toLowerCase())).size===queue.tasks.length &&
     !excluded({...queue,tasks:undefined}),"invalid_queue");

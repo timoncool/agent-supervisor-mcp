@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual as equal } from "node:util";
 import { executionEvidence, excluded, probeRecords, validId } from "./deferred-admission.mjs";
 import { queueOwner, renewalHistory } from "./queue-owner.mjs";
+import { deliveryQueueReader } from "./queue-wake.mjs";
 import { reviewGraph } from "./queue-cross.mjs";
 import { queueGate } from "./queue-state.mjs";
 import {
@@ -42,10 +43,10 @@ function replace(path,value) {
   renameSync(tmp,path);
 }
 
-function source(file) {
+function source(file,readQueue=activeQueue) {
   const auth=permission(file);
   check(file===auth.file,"noncanonical_queue");
-  activeQueue(auth);
+  readQueue(auth);
   const dir=canonical(file+".approval-delivery",true);
   const bytes=readFileSync(canonical(join(dir,"manifest.json")));
   const doc=decode(bytes);
@@ -263,10 +264,10 @@ export function recoverySource(auth,id,launch) {
   return {...debt,queue,task,doc,manifest:batch.manifest,lease:hash(lease)};
 }
 
-function inspect(auth,entry,row,io) {
+function inspect(auth,entry,row,io,readQueue) {
   const {file,versionHash}=auth;
   const {id,stage_sha256,qa_key}=entry;
-  const queue=activeQueue(auth);
+  const queue=readQueue(auth);
   const {task,doc,admitted,published,probes}=approvalPair(auth,entry,row,queue);
   if (published && task.admission_history!==undefined && !task.worker_id &&
       (!admitted || task.status==="pending") && probes.every(item=>item.state==="passed")) {
@@ -328,8 +329,8 @@ function inspect(auth,entry,row,io) {
   return published ? {phase:"published",reason:"signal_pending"} : {phase:"ready",reason:"verified_stage"};
 }
 
-function observation(auth,entry,row,io) {
-  try { return inspect(auth,entry,row,io); }
+function observation(auth,entry,row,io,readQueue) {
+  try { return inspect(auth,entry,row,io,readQueue); }
   catch (error) {
     const reason=error instanceof DeliveryError ? error.message : "evidence_unavailable";
     return {phase:"hold",reason};
@@ -375,6 +376,7 @@ function claim(auth,paths,pid) {
 
 async function service(file,lease,io) {
   const files=paths(file);
+  const readQueue=deliveryQueueReader();
   let watcher,timer,notify;
   const wake=()=>notify?.();
   function owns() {
@@ -393,7 +395,7 @@ async function service(file,lease,io) {
     return {sequence:0,stop:false};
   }
   function current() {
-    const batch=source(file);
+    const batch=source(file,readQueue);
     check(batch.auth.versionHash===lease.versionHash,"wake_changed");
     return batch;
   }
@@ -446,7 +448,7 @@ async function service(file,lease,io) {
           if (io.signal?.aborted || request().stop) break;
           if (current().manifest!==manifest) break;
           if (row.denied || row.rejected===generation) continue;
-          const view=observation(auth,entry,row,io);
+          const view=observation(auth,entry,row,io,readQueue);
           record(row,view,generation);
           if (view.reason==="qa_denied") {
             row.denied_key=entry.qa_key;
@@ -457,7 +459,7 @@ async function service(file,lease,io) {
           row.reason="outcome_unknown";
           save();
           report(request().sequence);
-          const verified=observation(auth,entry,row,io);
+          const verified=observation(auth,entry,row,io,readQueue);
           if (!equal(view,verified)) {
             record(row,verified,generation);
             continue;
@@ -475,14 +477,14 @@ async function service(file,lease,io) {
             ["--publish-approval",entry.id,entry.stage,entry.stage_sha256])],io);
           check(owns(),"lease_changed");
           if (current().manifest!==manifest) break;
-          const after=observation(auth,entry,row,io);
+          const after=observation(auth,entry,row,io,readQueue);
           record(row,after,generation);
           if (view.phase==="recover" && after.phase==="recover") {
             record(row,reply.ok ? {phase:"retry",reason:reply.delivered ? "receiver_unconfirmed" : "recovery_start_failed"} :
               {phase:"hold",reason:"recovery_unverified"},generation);
           } else if (after.phase==="published" && reply.ok && reply.published && reply.delivered) {
             row.signalled=true;
-            record(row,observation(auth,entry,row,io),generation);
+            record(row,observation(auth,entry,row,io,readQueue),generation);
           } else if (after.phase==="ready") {
             if (reply.ok) record(row,{phase:"hold",reason:"publication_unknown"},generation);
             else if (activeQueue(auth).tasks.find(task=>task.id===entry.id)?.admission_history) {
