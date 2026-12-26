@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { publicationSnapshot, queueOwner, sameReservation } from "../queue-owner.mjs";
+import { publicationSnapshot, queueOwner, sameReservation, scanJournal } from "../queue-owner.mjs";
 import { exclusiveQueue, saveQueue } from "../queue-state.mjs";
 import { preflightFromBrief } from "../brief-tools.mjs";
 import { policy, routeBrief } from "../routing.mjs";
@@ -679,6 +679,207 @@ test("fail to spawn, stale epoch and retry handoff do not burn the event",timeou
   assert.equal(f.notify("base"),1);
   await f.until(()=>f.row("next").worker_id);
   assert.deepEqual(f.calls,["next"]);
+});
+
+// A real read transaction on the same snapshot ABI, without touching the host store.
+function qaFixture(t,n=3) {
+  let db;
+  t.after(()=>db?.close());
+  const f=fixture(t);
+  const input=join(f.cwd,"source.txt");
+  fs.writeFileSync(input,"original");
+  for (let i=0;i<n;i++) f.job("qa-"+i,{approved:false,context:i ? [] : [input]});
+  f.save();
+  const auth=permission(f.file), dir=f.file+".qa";
+  fs.mkdirSync(dir);
+  const path=join(dir,auth.versionHash+".events");
+  const log={states:{},events:[]};
+  const scan=(proofs=new Map())=>{
+    scanJournal(auth,read(f.file),proofs,f.sessions,f.io,new Set(),new Map(),log);
+    write(path,log);
+  };
+  scan();
+  assert.equal(log.events.length,n);
+  db=new DatabaseSync(join(f.cwd,"qa-test.sqlite"));
+  db.exec("CREATE TABLE source(value TEXT)");
+  db.prepare("INSERT INTO source VALUES (?)").run(JSON.stringify(f.io.snapshot([])));
+  const snapshot=f.io.snapshot;
+  let turn=0;
+  const set=value=>db.prepare("UPDATE source SET value=?").run(JSON.stringify(value));
+  f.io.snapshot=()=>{
+    const source=JSON.parse(db.prepare("SELECT value FROM source").get().value);
+    f.change?.(++turn,structuredClone(source),set);
+    return source;
+  };
+  return Object.assign(f,{path,dir,input,log,scan,authHash:auth.versionHash,snapshot,set});
+}
+
+test("QA cursor: unrelated heartbeat in 705 rows and journal append leave 52 stable events",timeout,async t=>{
+  const f=qaFixture(t,65);
+  for (let i=0;i<13;i++) {
+    const id="qa-"+i, worker_id="issued-"+i;
+    Object.assign(f.queue.tasks[i],{status:"running",worker_id});
+    Object.defineProperty(f.log.states,id,{value:{state:"issued",worker_id},enumerable:true,configurable:true});
+  }
+  for(let i=65;i<705;i++) f.queue.tasks.push({id:"other-"+i,status:"excluded"});
+  f.save();
+  write(f.path,f.log);
+  f.change=turn=>{
+    if(turn!==1)return;
+    f.queue.tasks[120].updated_at=123;
+    f.queue.tasks.pop();
+    f.job("next",{approved:false});
+    f.save();
+    f.scan();
+  };
+  const first=await f.entry("--wait-qa");
+  assert.equal(first.ok,true);
+  assert.deepEqual(first.events.map(e=>e.id),Array.from({length:52},(_,i)=>"qa-"+(13+i)));
+  const next=await f.entry("--wait-qa","--after",first.cursor);
+  assert.deepEqual(next.events.map(e=>e.id),["next"]);
+  assert.deepEqual(f.calls,[]);
+  assert.deepEqual(f.starts,[]);
+});
+
+test("QA cursor: a missing early input survives acknowledgement, restart, replay and cursor damage",timeout,async t=>{
+  const f=qaFixture(t);
+  const original=[digest(f.file),digest(f.path)];
+  fs.writeFileSync(f.input,"changed");
+  const first=await f.entry("--wait-qa");
+  assert.deepEqual(first.events.map(e=>e.id),["qa-1","qa-2"]);
+  assert.deepEqual(await f.entry("--wait-qa"),first);
+  assert.deepEqual([digest(f.file),digest(f.path)],original);
+  assert.deepEqual(fs.readdirSync(f.file+".approvals"),[]);
+  const bookmark=join(f.dir,first.cursor+".cursor");
+  assert.ok(fs.existsSync(bookmark));
+  const saved=fs.readFileSync(bookmark);
+  const resume=()=>f.entry("--wait-qa","--after",first.cursor);
+  fs.writeFileSync(f.input,"original");
+  const second=await resume();
+  assert.deepEqual(second.events.map(e=>e.id),["qa-0"]);
+  assert.deepEqual(await resume(),second);
+  const waiting=f.start("--wait-qa","--after",second.cursor);
+  await f.stop();
+  assert.equal((await waiting).error,"qa_stopped");
+  const invalid=async()=>{
+    const result=await resume();
+    assert.equal(result.ok,false);
+    assert.equal(result.cursor,first.cursor);
+    assert.equal(result.replay,"from_start");
+  };
+  f.log.events.reverse();
+  write(f.path,f.log);
+  await invalid();
+  f.log.events.reverse();
+  write(f.path,f.log);
+  const link=bookmark+".alias";
+  fs.linkSync(bookmark,link);
+  await invalid();
+  fs.unlinkSync(link);
+  for(const corrupt of [saved.subarray(0,45),'{"v":1,'+saved.toString().slice(1)]) {
+    fs.writeFileSync(bookmark,corrupt);
+    await invalid();
+  }
+  fs.unlinkSync(bookmark);
+  await invalid();
+  assert.equal((await f.entry("--wait-qa")).events.length,3);
+  assert.deepEqual(f.calls,[]);
+});
+
+test("QA cursor: changed inputs, task revision and signed publication never leak the previous event",timeout,async t=>{
+  for (const kind of ["input","revision","approval","reject"]) {
+    const f=qaFixture(t);
+    f.change=turn=>{
+      if (turn!==1) return;
+      if (kind==="input") fs.writeFileSync(f.input,"different");
+      if (kind==="revision") { f.queue.tasks[0].revision=2; f.save(); }
+      if (kind==="approval" || kind==="reject")
+        write(f.approval("qa-0"),{...f.docs.get("qa-0"),approved:kind==="approval"});
+    };
+    const answer=await f.entry("--wait-qa");
+    assert.deepEqual(answer.events.map(e=>e.id),["qa-1","qa-2"],kind);
+    if(kind==="reject"){
+      const rejected=await f.entry("--wait-qa","--after",answer.cursor);
+      assert.deepEqual(rejected.events.map(e=>e.id),["qa-0"]);
+    }
+  }
+});
+
+test("QA cursor: one shared graph, direct and transitive SQL changes strand only their consumers",timeout,async t=>{
+  for (const [id,field] of [["parent","run_count"],["grandparent","landed_head"]]){
+    const f=qaFixture(t,0);
+    const proofs=new Map();
+    for(const name of ["grandparent","parent"]){
+      const row=f.parent(name);
+      row.depends_on=name==="parent" ? ["grandparent"] : [];
+      f.land(name);
+      Object.assign(row,{status:"landed",landed_head:head});
+      proofs.set(name,{worker_id:row.worker_id,landed_head:head,run:1});
+    }
+    for(const name of ["left","right","separate"])
+      f.job(name,{approved:false,deps:name==="separate" ? [] : ["parent"]});
+    f.save();
+    f.scan(proofs);
+    assert.equal(f.log.events.length,3);
+    const valid=f.snapshot(f.workers.map(w=>w.id));
+    f.set(valid);
+    f.change=(turn,source,set)=>{
+      if(turn!==1)return;
+      source.workers.find(w=>w.id==="worker-"+id)[field]=field==="run_count" ? 2 : base;
+      set(source);
+    };
+    const first=await f.entry("--wait-qa");
+    assert.deepEqual(first.events.map(e=>e.id),["separate"]);
+    assert.deepEqual(f.reads.sort(),["worker-grandparent","worker-parent"]);
+    f.set(valid);
+    const second=await f.entry("--wait-qa","--after",first.cursor);
+    assert.deepEqual(second.events.map(e=>e.id),["left","right"]);
+    assert.deepEqual(f.calls,[]);
+  }
+});
+
+test("QA cursor: publication failure leaves legacy --after replayable without a partial page",timeout,async t=>{
+  const f=qaFixture(t,4);
+  const first=f.log.events[0];
+  const legacy=createHash("sha256").update(JSON.stringify([f.authHash,first.key])).digest("hex");
+  const path=f.docs.get("qa-1").brief;
+  const bytes=fs.readFileSync(path);
+  fs.writeFileSync(path,"{");
+  const link=fs.linkSync;
+  try{
+    fs.linkSync=(src,dest)=>{
+      if(dest.endsWith(".cursor"))throw Error("interrupt bookmark publication");
+      return link(src,dest);
+    };
+    syncBuiltinESMExports();
+    const result=await f.entry("--wait-qa","--after",legacy);
+    assert.equal(result.ok,false);
+    assert.equal(result.cursor,legacy);
+  }finally{fs.linkSync=link;syncBuiltinESMExports();}
+  assert.deepEqual(fs.readdirSync(f.dir),[basename(f.path)]);
+  fs.writeFileSync(path,bytes);
+  const answer=await f.entry("--wait-qa","--after",legacy);
+  assert.deepEqual(answer.events.map(e=>e.id),["qa-1","qa-2","qa-3"]);
+  assert.deepEqual(f.calls,[]);
+});
+
+test("QA cursor: revoke policy, permission, lease or signal during verification",timeout,async t=>{
+  for (const kind of ["sql","epoch","disabled","lease","abort"]) {
+    const f=qaFixture(t);
+    f.change=(turn,source,set)=>{
+      if(turn!==1)return;
+      if(kind==="sql"){source.sessions[0].policy_revision=1;set(source);}
+      if(kind==="epoch"){f.auth.epoch=randomUUID();f.save();}
+      if(kind==="disabled"){f.auth.enabled=false;f.save();}
+      if(kind==="lease")write(join(f.dir,f.authHash+".reader"),{token:randomUUID(),pid:process.pid});
+      if(kind==="abort")f.signals.at(-1).abort();
+    };
+    const answer=await f.start("--wait-qa");
+    assert.equal(answer.ok,false,kind);
+    assert.equal(answer.events,undefined);
+    assert.deepEqual(f.calls,[]);
+    assert.deepEqual(f.starts,[]);
+  }
 });
 
 test("QA subscription before land, cursor replay, revision, spec publish after exit and hot conflict release",timeout,async t=>{

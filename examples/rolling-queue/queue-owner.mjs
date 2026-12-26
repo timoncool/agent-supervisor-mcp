@@ -1142,6 +1142,180 @@ export function scanJournal(auth,queue,proofs,sessions,io,special,graphs,log,row
   return allowed;
 }
 
+// A legacy cursor acknowledges a prefix. Only a page with gaps needs a
+// bookmark: it commits to that prefix and the outstanding keys, not the
+// evidence, permissions or event bodies. A given --after is immutable.
+function qaIndex(log) {
+  requireProof(Array.isArray(log.events) && log.states && typeof log.states==="object" &&
+    !Array.isArray(log.states),"invalid_journal");
+  const index=new Map();
+  for(const e of log.events){
+    requireProof(e.type==="QA_READY" && validId(e.id) && hex(e.key) && !index.has(e.key) &&
+      hex(e.version) && hex(e.brief_sha256) && Array.isArray(e.parents),"invalid_journal");
+    index.set(e.key,e);
+  }
+  return index;
+}
+
+function qaResume(auth,dir,cursor,current,events,index) {
+  if(current===cursor(null))return events;
+  const start=events.findIndex(e=>cursor(e.key)===current)+1;
+  if(start)return events.slice(start);
+  const page=read(join(dir,current+".cursor"));
+  const {v,file,epoch,versionHash,previous,boundary,prefix,holes}=page;
+  requireProof(hash(page)===current && equal(page,{v,file,epoch,versionHash,previous,boundary,prefix,holes}) &&
+    v===1 && file===auth.file && epoch===auth.epoch && versionHash===auth.versionHash && hex(previous) &&
+    Number.isSafeInteger(boundary) && boundary>0 && boundary<=events.length &&
+    prefix===hash(events.slice(0,boundary).map(e=>e.key)) &&
+    Array.isArray(holes) && holes.length>0 && holes.length<boundary,"invalid_cursor");
+  const missing=new Set(holes);
+  requireProof(equal(holes,events.slice(0,boundary).map(e=>e.key).filter(k=>missing.has(k))),"invalid_cursor");
+  return [...holes.map(k=>index.get(k)),...events.slice(boundary)];
+}
+
+function qaBookmark(auth,dir,previous,events,holes,check) {
+  const page={v:1,file:auth.file,epoch:auth.epoch,versionHash:auth.versionHash,previous,
+    boundary:events.length,prefix:hash(events.map(e=>e.key)),holes};
+  const cursor=hash(page);
+  const path=join(dir,cursor+".cursor");
+  if(!present(path)) {
+    const tmp=join(dir,randomUUID()+".tmp");
+    writeOnce(tmp,page);
+    try {
+      check();
+      linkSync(tmp,path);
+    } finally {unlinkSync(tmp);}
+  }
+  requireProof(equal(read(path),page),"invalid_cursor");
+  return cursor;
+}
+
+// Both ends of the read use these same bytes. Never rely on the mtime of a
+// brief, attachment, decision or graph, or grant authority through a QA event.
+function qaInputs(auth,task,pair) {
+  const seed=registered(auth,task,pair);
+  const path=approvalPath(auth,task.id);
+  const bytes=present(path) ? readFileSync(canonical(path)) : undefined;
+  const doc=bytes && parse(bytes);
+  const receipt=bytes && join(auth.file+".qa",digest(bytes)+".decision");
+  const graph=new Map();
+  reviewGraph(auth.file,task,undefined,graph);
+  const inputs=new Set(task.read_paths);
+  for(const item of doc?.refresh?.inputs ?? [])inputs.add(item.path);
+  const extra=[...inputs].map(name=>{
+    const file=resolve(seed.plan.cwd,name);
+    requireProof(local(seed.plan.cwd,file),"outside_registered_project");
+    return digest(readFileSync(canonical(file)));
+  });
+  const signature=hash([seed.brief_sha256,seed.inputs,extra,[...graph],bytes && digest(bytes),
+    receipt && present(receipt) ? read(receipt) : null]);
+  return {seed,signature,doc,bytes};
+}
+
+function qaSource(auth,queue,log,events,io) {
+  const tasks=new Map(queue.tasks.map(t=>[t.id,t]));
+  const entries=new Map();
+  const required=new Set();
+  for(const e of events){
+    const task=tasks.get(e.id), state=log.states[e.id];
+    if(!task || !["pending","deferred"].includes(task.status) || state?.key!==e.key ||
+        !["qa","rejected","approved"].includes(state.state))continue;
+    try {
+      const pair=auth.bindings.find(b=>native(b.cwd)===native(task.cwd));
+      const inputs=qaInputs(auth,task,pair);
+      const parents=ancestors(queue,[task]);
+      for(const id of parents)required.add(id);
+      entries.set(e.key,{task,state,parents,...inputs});
+    } catch { /* A temporary gap is not an acknowledgement. */ }
+  }
+  const ids=[...required].map(id=>tasks.get(id)).filter(Boolean).map(workerId).filter(Boolean);
+  const data=facts(auth,ids,io);
+  const special=new Set(),invalid=new Set();
+  for(const id of required){
+    const parent=tasks.get(id);
+    try {
+      if(parent && specialParent(parent,data.workers.find(w=>w.id===workerId(parent)),data.events))special.add(id);
+    } catch {invalid.add(id);}
+  }
+  const proofs=new Map();
+  for(const e of events){
+    const item=entries.get(e.key);
+    if(!item)continue;
+    const {task,seed,parents}=item;
+    try {
+      requireProof(binding(auth,task,data.sessions) && ![...parents].some(id=>invalid.has(id)),"binding_unavailable");
+      item.cross=graphFor(auth,queue,task,seed,undefined,io,special);
+      if(!item.cross)for(const id of parents) {
+        if(!proofs.has(id))proofs.set(id,confirmed(auth,queue,tasks.get(id),data,io));
+      }
+      requireProof(equal(revision(auth,queue,task,seed,proofs,item.cross),e),"qa_changed");
+      item.verified=true;
+    } catch { /* Recheck this key on the next page. */ }
+  }
+  return {data,ids,tasks,entries,proofs};
+}
+
+function qaPage(auth,queue,log,events,io,check) {
+  const initial=qaSource(auth,queue,log,events,io);
+  // CROSS snapshots have their own store and targets. Confirm them before
+  // the last SQL read, not against cached scheduler votes.
+  const checked=activeQueue(auth);
+  for(const item of initial.entries.values()){
+    if(!item.verified || !item.cross)continue;
+    try {
+      const {task,seed}=item;
+      const decision=reviewGraph(auth.file,task) ?? {cwd:seed.plan.cwd,depends_on:task.depends_on};
+      item.cross.inspect(task,seed.plan,decision,checked);
+      item.edges=reservationParents(checked,task,seed.plan,decision).map(t=>t.id);
+    } catch { item.verified=false; }
+  }
+  const data=facts(auth,initial.ids,io);
+  for(const b of auth.bindings){
+    const allowed=s=>s.id===b.session_id && s.approval_state==="approved" && s.policy_revision===b.policy_revision;
+    requireProof(data.sessions.filter(allowed).length===1 && initial.data.sessions.filter(allowed).length===1,
+      "session_unavailable");
+  }
+  const current=activeQueue(auth), latest=journal(auth), index=qaIndex(latest);
+  const tasks=new Map(current.tasks.map(t=>[t.id,t]));
+  const proofRows=(facts,id)=>[facts.workers.filter(w=>w.id===id),facts.events.filter(e=>e.task_id===id)];
+  const batch=[],holes=[];
+  for(const e of events){
+    const task=tasks.get(e.id), state=latest.states[e.id], item=initial.entries.get(e.key);
+    try{
+      requireProof(equal(index.get(e.key),e) && task && state,"qa_changed");
+      if(workerId(task) && state.state==="issued" && state.worker_id===workerId(task))continue;
+      if(state.key!==e.key && index.get(state.key)?.id===e.id)continue;
+      requireProof(item?.verified && equal(item.task,task) && equal(item.state,state),"qa_changed");
+      const {seed,signature,doc,bytes}=qaInputs(auth,task,binding(auth,task,data.sessions));
+      requireProof(signature===item.signature,"qa_changed");
+      if(item.cross){
+        const decision=reviewGraph(auth.file,task) ?? {cwd:seed.plan.cwd,depends_on:task.depends_on};
+        requireProof(equal(item.edges,reservationParents(current,task,seed.plan,decision).map(t=>t.id)) &&
+          item.cross.tasks.every(t=>equal(t,tasks.get(t.id))),"cross_changed");
+      }else{
+        requireProof(!reservationParents(current,task,seed.plan).length,"qa_changed");
+        for(const id of item.parents){
+          const parent=tasks.get(id);
+          requireProof(parent && equal(parent,initial.tasks.get(id)) &&
+            equal(proofRows(initial.data,workerId(parent)),proofRows(data,workerId(parent))),"dependency_unverified");
+        }
+      }
+      requireProof(equal(revision(auth,current,task,seed,initial.proofs,item.cross),e),"qa_changed");
+      if(task.admission_history!==undefined && renewalHistory(auth,current,task)
+          .some(row=>row.event.key===e.key || row.receipt.brief_sha256===seed.brief_sha256))continue;
+      if(bytes){
+        try { verifyDocument(auth,task,seed,e,doc,bytes); continue; }
+        catch { /* A stable rejected decision is not permission. */ }
+      }
+      requireProof(state.state!=="approved","qa_changed");
+      batch.push(e);
+    }catch{holes.push(e.key);}
+  }
+  check();
+  return {batch,holes,finished:!holes.length && !current.tasks.some(t=>
+    binding(auth,t,data.sessions) && ["pending","deferred"].includes(t.status))};
+}
+
 async function waitQA(auth,after,io) {
   const file=auth.file;
   const dir=privateDir(file+".qa");
@@ -1166,42 +1340,22 @@ async function waitQA(auth,after,io) {
       changed=false;
       checkPermission(auth);
       const queue=activeQueue(auth);
-      const {sessions}=facts(auth,[],io);
       const log=journal(auth);
-      const start=current===cursor(null) ? 0 : log.events.findIndex(event=>cursor(event.key)===current)+1;
-      requireProof(start || current===cursor(null),"invalid_cursor");
-      const batch=[];
-      for (const event of log.events.slice(start)) {
-        const task=queue.tasks.find(t=>t.id===event.id);
-        const state=log.states[event.id];
-        if (state?.key!==event.key || !["qa","rejected"].includes(state.state) ||
-            !task || !["deferred","pending"].includes(task.status)) continue;
-        const pair=binding(auth,task,sessions);
-        if (!pair) continue;
-        try {
-          const seed=registered(auth,task,pair);
-          const cross=graphFor(auth,queue,task,seed,undefined,io);
-          const fresh=revision(auth,queue,task,seed,cross ? null : proveParents(auth,queue,task,io),cross);
-          if (!equal(fresh,event)) continue;
-          if (task.admission_history!==undefined && renewalHistory(auth,queue,task)
-              .some(item=>item.event.key===event.key || item.receipt.brief_sha256===seed.brief_sha256)) continue;
-          const path=approvalPath(auth,task.id);
-          if (present(path)) {
-            const bytes=readFileSync(canonical(path));
-            try { verifyDocument(auth,task,seed,event,parse(bytes),bytes); continue; }
-            catch { /* A rejected document is not permission. */ }
-          }
-          batch.push(fresh);
-        } catch { continue; }
-      }
-      if (batch.length) {
+      const index=qaIndex(log);
+      let events;
+      try { events=qaResume(auth,dir,cursor,current,log.events,index); }
+      catch {return {ok:false,error:"invalid_cursor",cursor:current,replay:"from_start"};}
+      const check=()=>{
         checkPermission(auth);
-        requireProof(read(lease).token===token && equal(queue,activeQueue(auth)),"qa_changed");
-        current=cursor(batch.at(-1).key);
-        return {ok:true,events:batch,cursor:current};
+        requireProof(!io.signal?.aborted && equal(read(lease),{token,pid:process.pid}),"qa_stopped");
+      };
+      const {batch,holes,finished}=qaPage(auth,queue,log,events,io,check);
+      if(batch.length){
+        const next=holes.length ? qaBookmark(auth,dir,current,log.events,holes,check) : cursor(log.events.at(-1).key);
+        check();
+        return {ok:true,events:batch,cursor:next};
       }
-      if (!queue.tasks.some(t=>binding(auth,t,sessions) && ["pending","deferred"].includes(t.status)))
-        return {ok:true,events:[],cursor:current,finished:true};
+      if(finished)return {ok:true,events:[],cursor:current,finished:true};
       if (!watcher) {
         watcher=watch(dir,wake);
         watcher.on("error",wake);

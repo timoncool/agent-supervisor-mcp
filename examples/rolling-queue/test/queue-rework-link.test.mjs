@@ -296,6 +296,10 @@ for (const independent of [false,true]) {
   test("6,5,4,3,2 awaiting, independent="+independent,timeout,async t=>{
     const f=fixture(t,1);
     for (let i=1;i<=6;i++) f.parent("D"+i);
+    // Rolling and independent owners must both reserve the unlanded paths
+    // and dependencies without charging them to unrelated coder slots.
+    f.job("overlap",{owned:"D6.txt"});
+    f.job("child",{deps:["D5"]});
     f.job("next",{probe:true});
     if (!independent) {
       delete f.auth.primary_session_id;
@@ -305,8 +309,7 @@ for (const independent of [false,true]) {
     }
     f.save();
     f.start();
-    if (independent) await f.until(()=>f.row("next").worker_id);
-    else await f.until(()=>fs.existsSync(f.file+".qa"));
+    await f.until(()=>f.row("next").worker_id);
     const lock=read(f.lock);
     for (let i=0;i<=4;i++) {
       if (i) {
@@ -316,12 +319,12 @@ for (const independent of [false,true]) {
       }
       assert.deepEqual(read(f.lock),lock);
       if (independent) assert.equal(f.state().independent_flow.counts.awaiting,6-i);
-      if (!independent && i<4) assert.deepEqual(f.calls,[]);
-      else {
-        await f.until(()=>f.row("next").worker_id);
-        assert.equal(f.row("next").worker_id,"worker-next");
-        assert.deepEqual(f.calls,["probe:next","next"]);
-      }
+      else assert.equal(f.state().independent_flow,undefined);
+      assert.equal(f.state().tasks.filter(row=>row.status==="done").length,6-i);
+      assert.equal(f.row("overlap").worker_id,undefined);
+      assert.equal(f.row("child").worker_id,undefined);
+      assert.equal(f.row("next").worker_id,"worker-next");
+      assert.deepEqual(f.calls,["probe:next","next"]);
     }
     await f.stop();
   });
@@ -336,15 +339,16 @@ for (const independent of [false,true]) {
     f.save();
     f.start();
     await f.until(()=>f.row("last").worker_id);
+    assert.deepEqual(f.calls,["last"]);
     f.complete("last");
     f.pulse();
     await f.until(()=>f.row("last").status==="done");
-    if (!independent) {
-      assert.deepEqual(f.calls,["last"]);
-      f.land("two");
-      f.notify("two");
-    }
     await f.until(()=>f.row("next").worker_id);
+    assert.equal(f.state().tasks.filter(row=>row.status==="done").length,3);
+    assert.equal(f.state().tasks.filter(row=>row.status==="running").length,1);
+    f.land("two");
+    f.notify("two");
+    await f.until(()=>f.row("two").status==="landed");
     assert.deepEqual(f.calls,["last","next"]);
     assert.equal(f.row("next").worker_id,"worker-next");
     await f.stop();
