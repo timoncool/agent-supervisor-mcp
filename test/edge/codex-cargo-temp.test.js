@@ -28,3 +28,11 @@ test("never infer temp permissions from commands, implicit caches or another tar
   assert.deepEqual(overrides(launch(record, [])), []);
 });
 
+test("a mixed Cargo suite cannot pick either approved cache as temporary storage", () => {
+  const roots = [root, root + "-other"];
+  const task = { ...record, guard_policy: { writableRoots: roots },
+    acceptance: [command, { command: command.replace("build-cache", "build-cache-other") }] };
+  for (const args of [["exec", "-"], ["exec", "resume", "thread", "-"]]) {
+    assert.deepEqual(overrides(launch(task, roots, args)), []);
+  }
+});

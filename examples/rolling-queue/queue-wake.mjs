@@ -398,7 +398,21 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
   }
   const batchHistory=workers.length>1 && present(join(root,".git"));
   let repo,parents;
+  const trees=new Map();
   function call(args,binary=false,input) {
+    // Never cache HEAD, a branch, a path, or a failed resolution. Resolve
+    // only exact object names in this proof's guarded, already-read graph.
+    if(parents && !binary && input===undefined && args.length===2 && args[0]==="rev-parse"){
+      const ref=/^([0-9a-f]{40})\^(\{tree\})?$/.exec(args[1]);
+      if(ref && ref[0]===args[1] && parents.has(ref[1])){
+        const key=ref[1],first=parents.get(key)[0];
+        if(ref[2]){
+          objects.add(key+":");
+          return trees.get(key);
+        }
+        if(parents.has(first))return first;
+      }
+    }
     if(batchHistory && !binary && input===undefined && args.length===4 &&
       args[0]==="merge-base" && args[1]==="--is-ancestor" && sha(args[2]) && sha(args[3])){
       if(!parents){
@@ -409,7 +423,7 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
           const checkpoint=row.released_branch ? releasedCheckpoint(row) : repo.tips.get("refs/heads/worker/"+row.id);
           if(sha(checkpoint))roots.add(checkpoint);
         }
-        parents=commitEdges(read,[...roots]);
+        parents=commitEdges(read,[...roots],trees);
       }
       if(reaches(parents,args[3],args[2]))return "";
     }
@@ -442,6 +456,8 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
       const lines=available.split(/\r?\n/);
       requireProof(lines.length===list.length && lines.every((line,i)=>{
         const [id,type]=line.split(" ");
+        const commit=list[i].endsWith(":") ? list[i].slice(0,-1) : null;
+        if(trees.has(commit))requireProof(id===trees.get(commit),"manual_object_unavailable");
         return sha(id) && (list[i].includes(":") ? type==="tree" : id===list[i] && ["blob","commit"].includes(type));
       }),"manual_object_unavailable");
     }
@@ -459,13 +475,15 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
 
 // Local to a single proof. A bounded read is an accelerator, never a cutoff:
 // if either commit or any connecting edge is outside it, ask Git directly.
-function commitEdges(read,roots) {
-  const output=read(["rev-list","--parents","--max-count=4096","--stdin"],false,roots.join("\n")+"\n");
+function commitEdges(read,roots,trees) {
+  const output=read(["rev-list","--no-commit-header","--format=%H%x20%T%x20%P","--max-count=4096","--stdin"],
+    false,roots.join("\n")+"\n");
   const edges=new Map();
   for(const line of output.split(/\r?\n/)){
-    const [id,...parents]=line.split(" ");
-    requireProof(sha(id) && parents.every(sha) && !edges.has(id),"landing_git_unverified");
+    const [id,tree,...parents]=line.trimEnd().split(" ");
+    requireProof(sha(id) && sha(tree) && parents.every(sha) && !edges.has(id),"landing_git_unverified");
     edges.set(id,parents);
+    trees.set(id,tree);
   }
   return edges;
 }

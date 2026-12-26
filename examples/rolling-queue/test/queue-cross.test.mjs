@@ -1183,6 +1183,15 @@ test("batch reads exact commit edges once, never mixing unrelated tips or guessi
   }
   assert.equal(calls.filter(x=>x==="merge-base").length,0);
   assert.equal(calls.filter(x=>x==="rev-list").length,1);
+  // All three lookups are immutable and in the just-read DAG. Keep the
+  // first parent in Git order, even when HEAD has two parents.
+  const revs=calls.filter(x=>x==="rev-parse").length;
+  assert.equal(tip.call(["rev-parse",head+"^"]),a);
+  assert.equal(tip.call(["rev-parse",b+"^"]),base);
+  assert.equal(tip.call(["rev-parse",head+"^{tree}"]),run("rev-parse",head+"^{tree}"));
+  assert.equal(calls.filter(x=>x==="rev-parse").length,revs);
+  assert.throws(()=>tip.call(["rev-parse",base+"^"]));
+  assert.equal(calls.filter(x=>x==="rev-parse").length,revs+1);
   assert.throws(()=>tip.call(["merge-base","--is-ancestor",a,b]));
   assert.throws(()=>tip.call(["merge-base","--is-ancestor",head,a]));
   assert.equal(calls.filter(x=>x==="merge-base").length,2);
