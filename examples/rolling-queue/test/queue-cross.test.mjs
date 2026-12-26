@@ -1152,6 +1152,58 @@ async function signedGraph(t,independent,kind,exact=false) {
   return {...f,...sql,original,proofPath,id,path,graph,entry,publication,receipt,starts,publish,dispatch};
 }
 
+test("cold landing receipts share a single immutable diff batch, with exact paths and no trust across roots",t=>{
+  const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),"check-landing-raw-")));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const run=(...args)=>{
+    const r=git(root,args);
+    assert.equal(r.status,0,r.stderr);
+    return r.stdout.trim();
+  };
+  const commit=msg=>{
+    run("add","-A");
+    run("-c","user.name=test","-c","user.email=test@invalid","-c","commit.gpgsign=false",
+      "commit","-q","-m",msg);
+    return run("rev-parse","HEAD");
+  };
+  run("init","-q","-b","main");
+  const file="a file.txt",other="и.txt";
+  fs.writeFileSync(join(root,file),"old");
+  const base=commit("base");
+  const ids=["coder-a","coder-b"];
+  run("checkout","-qb","worker/"+ids[0]);
+  fs.writeFileSync(join(root,file),"new");
+  const a=commit("first");
+  run("checkout","-qb","worker/"+ids[1],base);
+  fs.writeFileSync(join(root,other),"independent");
+  const b=commit("second");
+  run("checkout","-q","main");
+  fs.writeFileSync(join(root,file),"new");
+  fs.writeFileSync(join(root,other),"independent");
+  const head=commit("together");
+  const rows=ids.map(id=>({id,project_root:root,base_commit:base,landed_head:head}));
+  const calls=[];
+  const io={git:(cwd,args,...rest)=>{calls.push(args);return git(cwd,args,...rest);}};
+  const batch=landingBatch(root,io,new Map(),ids,rows);
+  assert.deepEqual(batch.manual(ids[0],{base,worker:a,head},rows[0]),[file]);
+  assert.deepEqual(batch.manual(ids[1],{base,worker:b,head},rows[1]),[other]);
+  batch.finish();
+  assert.equal(calls.filter(args=>args.includes("diff-tree")).length,1);
+  assert.equal(calls.filter(args=>args.includes("diff") && args.includes("--raw")).length,0);
+  // Same checkpoint and base but target omitted one user's work.
+  const wrong=landingBatch(root,io,new Map(),ids,rows);
+  assert.throws(()=>wrong.manual(ids[1],{base,worker:b,head:a},rows[1]));
+  // Git may hit an output limit. No partial batch can certify any member.
+  let clipped=0;
+  const fallback=landingBatch(root,{git(cwd,args,...rest){
+    if(args.includes("diff-tree")){clipped++;return {status:0,stdout:Buffer.from(a+"\0:")};}
+    return git(cwd,args,...rest);
+  }},new Map(),ids,rows);
+  assert.deepEqual(fallback.manual(ids[1],{base,worker:b,head},rows[1]),[other]);
+  fallback.finish();
+  assert.equal(clipped,1);
+});
+
 test("batch reads exact commit edges once, never mixing unrelated tips or guessing missing parents",t=>{
   const root=fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(),"check-cross-dag-")));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

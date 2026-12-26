@@ -397,7 +397,7 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
     return {tips,key:digest(JSON.stringify([root,dir,digest(config)]))};
   }
   const batchHistory=workers.length>1 && present(join(root,".git"));
-  let repo,parents;
+  let repo,parents,rawBatch;
   const trees=new Map();
   function call(args,binary=false,input) {
     // Never cache HEAD, a branch, a path, or a failed resolution. Resolve
@@ -444,7 +444,23 @@ export function landingBatch(cwd,io,deltas,workers,rows=[]) {
     } else requireProof(current===m.worker,"manual_evidence_mismatch");
     refs.set(ref,current);
     const key=JSON.stringify([repo.key,m.base,m.worker,m.head]);
-    const delta=deltas.get(key) ?? manualDelta(call,m);
+    const known=pending.get(key) ?? deltas.get(key);
+    if(!known && rawBatch===undefined && batchHistory){
+      const pairs=new Set();
+      for(const candidate of rows){
+        if(!workers.includes(candidate.id) || !text(candidate.project_root) ||
+          native(candidate.project_root)!==root)continue;
+        const base=candidate.base_commit,head=candidate.landed_head;
+        const worker=candidate.released_branch ? releasedCheckpoint(candidate) :
+          repo.tips.get("refs/heads/worker/"+candidate.id);
+        if(!sha(base) || !sha(worker) || !sha(head) ||
+          deltas.has(JSON.stringify([repo.key,base,worker,head])))continue;
+        pairs.add(worker+" "+base);
+        pairs.add(head+" "+base);
+      }
+      try { rawBatch=readDeltas(read,pairs); } catch { rawBatch=null; }
+    }
+    const delta=known ?? manualDelta(call,m,rawBatch);
     pending.set(key,delta);
     for (const object of delta.objects) objects.add(object);
     return delta.paths;
@@ -508,7 +524,47 @@ export function verifyManualDelta(call,{base,worker,head},objectsOnly=false) {
   return objectsOnly ? delta.objects : delta.paths;
 }
 
-function manualDelta(call,{base,worker,head}) {
+// Ask Git for cold worker and landed deltas together. Keep the name-only
+// check, exact path check, first-parent log, ref and object fences. A clipped
+// stream, odd filename or missing pair falls back to the ordinary Git reads.
+function readDeltas(read,pairs) {
+  const result=new Map();
+  if(pairs.size<2)return result;
+  const data=read(["--literal-pathspecs","diff-tree","--stdin","--always","-r","-z",
+    "--no-renames","--no-ext-diff","--ignore-submodules=none","--raw","--no-abbrev"],
+    true,[...pairs].join("\n")+"\n");
+  const raw=data.toString("utf8");
+  if(!raw.endsWith("\0") || !Buffer.from(raw).equals(data))return null;
+  const fields=raw.slice(0,-1).split("\0");
+  let i=0;
+  for(const pair of pairs){
+    if(fields[i++]!==pair.slice(0,40))return null;
+    const changes=new Map();
+    while(fields[i]?.startsWith(":")){
+      const record=fields[i++],path=fields[i++];
+      if(!/^:\d{6} \d{6} [a-f0-9]{40} [a-f0-9]{40} [ADMT]$/.test(record) ||
+        !path || changes.has(path))return null;
+      changes.set(path,record+"\0"+path+"\0");
+    }
+    result.set(pair,changes);
+  }
+  return i===fields.length ? result : null;
+}
+
+function batchedRaw(changes,paths) {
+  if(!changes)return null;
+  if(!paths)return Buffer.from([...changes.values()].join(""));
+  // Directory/file transitions and unusual pathspec semantics stay on
+  // the ordinary path. Never ignore a descendant of a selected path.
+  const wanted=new Set(paths),out=[];
+  for(const [name,record] of changes){
+    if(wanted.has(name))out.push(record);
+    else if(paths.some(p=>name.startsWith(p+"/") || p.startsWith(name+"/")))return null;
+  }
+  return Buffer.from(out.join(""));
+}
+
+function manualDelta(call,{base,worker,head},rawBatch) {
   requireProof(base!==worker && base!==head,"empty_manual_delta");
   call(["merge-base","--is-ancestor",base,worker]);
   call(["merge-base","--is-ancestor",base,head]);
@@ -524,7 +580,7 @@ function manualDelta(call,{base,worker,head}) {
         !/^(?:\.git|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))),"invalid_manual_paths");
 
   const raw=[...diff,"--raw","--no-abbrev",base];
-  const delta=call([...raw,worker],true);
+  const delta=batchedRaw(rawBatch?.get(worker+" "+base)) ?? call([...raw,worker],true);
   const fields=delta.toString("utf8").split("\0");
   requireProof(fields.length===2*paths.length+1 && fields.at(-1)==="" &&
     Buffer.from(fields.join("\0")).equals(delta),"incomplete_manual_delta");
@@ -548,7 +604,8 @@ function manualDelta(call,{base,worker,head}) {
       }
     }
   }
-  requireProof(delta.equals(call([...raw,head,"--",...paths],true)),"manual_delta_mismatch");
+  const landed=batchedRaw(rawBatch?.get(head+" "+base),paths) ?? call([...raw,head,"--",...paths],true);
+  requireProof(delta.equals(landed),"manual_delta_mismatch");
   const last=call(["--literal-pathspecs","log","-1","--first-parent","--format=%H",base+".."+head,"--",...paths]);
   requireProof(last===head,"manual_head_mismatch");
   return {objects,paths:Object.freeze(paths)};
