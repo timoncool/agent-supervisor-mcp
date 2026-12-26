@@ -70,6 +70,26 @@ export class CodexRunnerAdapter {
     configArgs.push(...supervisorMcpDisableArgs());
     configArgs.push("-c", `sandbox_workspace_write.network_access=${record.guard_policy?.networkAccess === true}`);
     if (writableRoots.length) configArgs.push("-c", `sandbox_workspace_write.writable_roots=${JSON.stringify(writableRoots)}`);
+    // Explicit roots can displace the configured temp directory. MSVC's
+    // linker needs a writable scratch location even when Cargo is offline.
+    // Only reuse the exact build root approved for this worker. Do not
+    // grant any extra access, mutate the host environment or use a cache
+    // inferred from a command alone.
+    if (process.platform === "win32" && record.sandbox === "workspace-write") {
+      const roots = record.guard_policy?.writableRoots ?? [];
+      const targets = new Set();
+      for (const check of record.acceptance ?? []) {
+        const command = typeof check === "string" ? check : check.command;
+        const target = /^cargo(?:\.exe)? (?:test|check|build) (?:[^\s;&|<>]+ )*?--target-dir ([A-Za-z]:[\\/][^\s;&|<>]+)(?: |$)/.exec(command)?.[1];
+        if (target) targets.add(target.replaceAll("/", "\\"));
+      }
+      const [dir] = targets;
+      if (targets.size === 1 && roots.includes(dir) && writableRoots.includes(dir)) {
+        for (const key of ["TMP", "TEMP", "TMPDIR"]) {
+          configArgs.push("-c", `shell_environment_policy.set.${key}=${JSON.stringify(dir)}`);
+        }
+      }
+    }
     // Before the prompt/session positional argument that ends exec and resume.
     return [...args.slice(0, -1), ...configArgs, args.at(-1)];
   }
