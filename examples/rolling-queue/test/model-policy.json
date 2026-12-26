@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "roles": {
+    "lead": {
+      "model": "gpt-example",
+      "effort": "high"
+    },
+    "standard": {
+      "model": "gpt-example",
+      "effort": "medium"
+    },
+    "complex": {
+      "model": "gpt-example",
+      "effort": "high"
+    },
+    "mechanical": {
+      "model": "gpt-example",
+      "effort": "low"
+    },
+    "review": {
+      "model": "gpt-example",
+      "effort": "medium"
+    },
+    "critical": {
+      "model": "gpt-example",
+      "effort": "high"
+    },
+    "economy": {
+      "model": "gpt-example",
+      "effort": "medium"
+    }
+  },
+  "maxWorkers": 12,
+  "projectSoftCap": 4,
+  "maxAwaitingLead": 2,
+  "urgentCooldownMs": 60000
+}

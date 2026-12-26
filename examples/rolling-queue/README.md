@@ -1,7 +1,9 @@
 # Rolling queues / Очереди Supervisor
 
-These examples run from the fork checkout. They are **not** a background
-dispatcher and do not start workers or merge branches on import.
+Run these examples from the fork checkout, not from an installed npm package.
+[Run the rolling dispatcher and QA delivery service](HARNESS.md) for an
+explicitly authorized queue. Imports and the status example below do not
+dispatch workers or merge branches.
 Use Node 22.13+ (Node 24 recommended for the TypeScript tests).
 
 ```sh
@@ -93,7 +95,8 @@ Before restarting anything, match IDs to the database and check the current diff
 
 ## Коротко по-русски
 
-Это примеры для собственной очереди, а не готовый фоновый диспетчер.
+[Диспетчер и служба доставки допусков](HARNESS.md) запускаются отдельно
+и работают только с явно подключённой очередью.
 Соберите ветку командами выше и задайте один `SUPERVISOR_HOME` для MCP,
 панели и команды `status.mjs`. Для эксперимента используйте отдельное хранилище.
 Профили моделей и лимиты возвратов необязательны. Лимит задаётся по имени
