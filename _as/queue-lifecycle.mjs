@@ -241,7 +241,6 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
   if(!policy || policy.mode!=="auto")return;
   if(!slots || !control || !wake || wake.independent)throw Error("autonomous_owner_required");
   const directory=privateDir(file+".cycle");
-  const links=inputLinks(file,policy.digest);
   let screening;
   function unavailable(error){
     owner.check();
@@ -384,6 +383,9 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
   }
   async function tick(queue,budget,afterAdmissions) {
     if(closed || budget.error)return false;
+    // Providers may be admitted after owner startup. Use a single snapshot
+    // per scheduling pass, not one per process or per blocked consumer.
+    let links;
     pending=false;
     const jobs=[];
     for(const task of queue.tasks){
@@ -411,6 +413,7 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
       pending=true;
       if((state.phase==="repair" || state.phase==="diagnose") &&
           (state.required_input || state.blocker || state.waiting_for)){
+        links??=inputLinks(file,policy.digest);
         const receipt=inputReceipt(task,state,queue,links);
         const producer=!receipt && !state.supplied_input && inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for,links);
         if(producer && !wake.explicitHold?.(producer)){

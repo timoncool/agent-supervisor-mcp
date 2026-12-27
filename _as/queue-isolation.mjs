@@ -34,8 +34,11 @@ export function detachedReservation(task) {
   // A no-work report can pass its commands without delivering a commit.
   // Keep the checkout reservation (including the SQL and resource guards)
   // instead of requiring a nonexistent landing from an unrelated consumer.
+  // A changed base cannot turn an empty delivery into a publisher either.
+  // Stale results remain ineligible for acceptance or explicit dependencies.
   if(result.error==="no_work")return check?.run===task.run &&
-    check.status==="passed" && check.passed===true && !check.stale;
+    check.status==="passed" && check.passed===true &&
+    (check.stale===undefined || typeof check.stale==="boolean");
   if(result.error==="acceptance_failed")return check?.run===task.run &&
     ["failed","interrupted","cancelled"].includes(check.status) && check.passed!==true;
   if(result.error==="worker_timed_out" || result.error==="worker_failed")

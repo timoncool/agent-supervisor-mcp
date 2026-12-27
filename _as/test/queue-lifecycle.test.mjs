@@ -1253,6 +1253,29 @@ test("a precise unmet out-of-scope file in a current blocked report is recognize
   assert.deepEqual(result,{phase:"repair",reason:job.issue,blocker});
 });
 
+test("hot input registration parks a repair and supplies the landed head without restarting the owner",async t=>{
+  const {file,task,policy,init,queue,budget,slots}=fixture(t);
+  const path="src/app/hub.rs",calls=[];
+  const cycle=createLifecycle({...init,open:async job=>{
+    calls.push(job);
+    if(job.phase==="review")return {phase:"repair",blocker:"outside scope: app/hub.rs:273",reason:"needs producer"};
+    return {phase:"observing",next_run:2};
+  }});
+  await cycle.tick(queue,budget);await yieldLoop();cycle.collect();
+  const provider={id:"upstream",cwd:task.cwd,status:"running",admission:{brief_sha256:"b".repeat(64)},owned_paths:[path]};
+  queue.tasks.push(provider);
+  writeFileSync(file+".inputs",JSON.stringify({version:1,policy:policy.digest,queue:file,links:[
+    {consumer:task.id,producer:provider.id,contract:task.admission.brief_sha256,source:provider.admission.brief_sha256,path}
+  ]}));
+  await cycle.tick(queue,budget);await yieldLoop();cycle.collect();
+  assert.equal(slots.free,1);
+  assert.deepEqual(calls.map(j=>j.phase),["review"]);
+  Object.assign(provider,{status:"landed",worker_id:"provider",run:3,landed_head:head});
+  await cycle.tick(queue,budget);await cycle.drain();
+  assert.deepEqual(calls.map(j=>j.phase),["review","repair"]);
+  assert.deepEqual(calls[1].supplied_input,{id:provider.id,worker:"provider",run:3,head});
+});
+
 test("a contract-bound path parks only the dependent repair and survives owner replacement without widening the brief",async t=>{
   const {file,task,policy,init,queue,budget,slots,project}=fixture(t);
   const provider={id:"upstream",cwd:task.cwd,status:"running",admission:{brief_sha256:"b".repeat(64)},
