@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +24,9 @@ export const packageVersion = JSON.parse(
 ).version;
 
 export async function tempHome(prefix = "supervisor-edge-") {
-  const home = await mkdtemp(join(tmpdir(), prefix));
+  // Match the real dispatcher's canonical root on macOS (/var) and
+  // Windows runners (8.3 aliases). Keep all child-link assertions intact.
+  const home = await mkdtemp(join(realpathSync.native(tmpdir()), prefix));
   const workspace = join(home, "workspace");
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, "README.md"), "edge fixture\n");

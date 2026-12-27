@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 
-const home = mkdtempSync(join(tmpdir(), "cargo-cohort-"));
+const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cargo-cohort-"));
 process.env.SUPERVISOR_HOME = home;
 const { runGit } = await import("../../src/infra/git.js");
 const { runSync } = await import("../../src/infra/process.js");

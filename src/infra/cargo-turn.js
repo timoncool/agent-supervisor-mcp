@@ -2,6 +2,7 @@
 // Cargo's own lock remains authoritative. Do not hold a database transaction,
 // the task database, a model slot or a worktree lock while queued or testing.
 import { randomUUID } from "node:crypto";
+import { rollbackOwned } from "./rollback.js";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { unlockPressure } from "../domain/unlock-order.js";
 import { join } from "node:path";
@@ -241,7 +242,7 @@ function ticketDb(db, pressure) {
       db.exec("COMMIT");
       return result;
     } catch (error) {
-      if (db.isTransaction) db.exec("ROLLBACK");
+      rollbackOwned(db);
       throw error;
     }
   }

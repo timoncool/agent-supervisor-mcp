@@ -4,6 +4,7 @@
 // Supersession uses the same terminal-turn recovery and full acceptance
 // path as a normal run. No verdict is synthesized by this module.
 import { DatabaseSync } from "node:sqlite";
+import { rollbackOwned } from "../infra/rollback.js";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { acceptanceTree } from "../app/acceptance-tree.js";
@@ -64,8 +65,8 @@ export async function reattachWaitingCheck(id, eventId, apply = false) {
         "current_action='Running acceptance' WHERE id=? AND run_count=? AND run_host_pid=?")
         .run(move.supervisor_pid,JSON.stringify(state),new Date().toISOString(),id,move.run,move.previous_host).changes === 1);
       db.exec(apply ? "COMMIT" : "ROLLBACK");
-    } catch (e) { if (db.isTransaction) db.exec("ROLLBACK"); throw e; }
-  } finally { if (tickets.isTransaction) tickets.exec("ROLLBACK"); tickets.close(); }
+    } catch (e) { rollbackOwned(db); throw e; }
+  } finally { try { rollbackOwned(tickets); } finally { tickets.close(); } }
   if (apply) await appendTaskEvent(id,{type:"supervisor.acceptance_reattached",event_id:eventId,run:move.run,
     supervisor_pid:move.supervisor_pid},{runId,actor:"supervisor"});
   return move.supervisor_pid;
@@ -127,12 +128,12 @@ export async function transferWaiter(db, tickets, task, target, retirePinned, no
       requireState(await retirePinned(host) === true);
       db.exec("COMMIT");
     } catch (e) {
-      if (db.isTransaction) db.exec("ROLLBACK");
+      rollbackOwned(db);
       throw e;
     }
     tickets.exec("COMMIT");
   } catch (e) {
-    if (tickets.isTransaction) tickets.exec("ROLLBACK");
+    rollbackOwned(tickets);
     throw e;
   }
 }

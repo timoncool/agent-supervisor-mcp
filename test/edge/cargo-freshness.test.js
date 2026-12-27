@@ -12,7 +12,7 @@ import { requiresCargoRefresh } from "../../src/app/reviewed-landing.js";
 import { withCargoSeat } from "../../src/infra/cargo-seat.js";
 
 function fixture(t) {
-  const home = mkdtempSync(join(tmpdir(), "cargo-fresh-"));
+  const home = mkdtempSync(join(realpathSync.native(tmpdir()), "cargo-fresh-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   return home;
 }

@@ -1,11 +1,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-const home = mkdtempSync(join(tmpdir(), "before-cargo-"));
+const home = mkdtempSync(join(realpathSync.native(tmpdir()), "before-cargo-"));
 process.env.SUPERVISOR_HOME = home;
 const { buildReview, waitBuildReview, preflightRejection } = await import("../../src/run-host/build-review.js");
 const { settleWithAcceptance } = await import("../../src/run-host/finalize.js");

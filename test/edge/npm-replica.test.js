@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGit } from "../../src/infra/git.js";
@@ -9,7 +9,7 @@ import { mountReplica, npmReplicaNeeded } from "../../src/infra/npm-replica.js";
 
 const sha = data => createHash("sha256").update(data).digest("hex");
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), "offline-replica-"));
+  const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "offline-replica-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const home = join(dir, "home"), queue = join(home, "queues", "test.json"), project = join(dir, "project");
   const pool = join(dir, "_rtest", "test.json.npm-pool"), modules = join(pool, "0", "node_modules");

@@ -58,3 +58,17 @@ test("only a completed turn parked before its first check can change hosts; stal
   await assert.rejects(attempt(),/state_changed/);
   assert.equal(signals,2);
 });
+
+test("rollback on older node:sqlite does not require the isTransaction getter", async () => {
+  const { rollbackOwned } = await import("../../src/infra/rollback.js");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const legacy = { exec: sql => db.exec(sql) };
+    db.exec("CREATE TABLE guard(x); BEGIN IMMEDIATE; INSERT INTO guard VALUES(1)");
+    rollbackOwned(legacy);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM guard").get().n, 0);
+    db.exec("BEGIN IMMEDIATE; ROLLBACK");
+    rollbackOwned(legacy);
+    assert.throws(() => rollbackOwned({ exec() { throw Error("disk error"); } }), /disk error/);
+  } finally { db.close(); }
+});
