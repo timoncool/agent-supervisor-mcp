@@ -60,7 +60,7 @@ test("a stale reply, owner replacement or cancellation cannot approve or reject"
   assert.equal(await waitBuildReview(gate, () => false), undefined);
 });
 
-test("SQL host returns the actual reviewed tree for repair, and still executes checks after a clean review", { timeout: 30000 }, async () => {
+test("SQL host returns the actual reviewed tree for repair, and still executes checks for clean and advisory reports", { timeout: 30000 }, async () => {
   put(marker, owner);
   const root = join(home, "base"), cwd = join(home, "candidate");
   mkdirSync(root);
@@ -71,7 +71,7 @@ test("SQL host returns the actual reviewed tree for repair, and still executes c
   const base = runGit(root, ["rev-parse","HEAD"]);
   runGit(root, ["worktree","add","--detach",cwd,base]);
   writeFileSync(join(cwd, "source.rs"), "// after\n");
-  for (const verdict of ["issues", "clean"]) {
+  for (const verdict of ["issues", "clean", "advisory"]) {
     const logPath = join(home, verdict + ".log");
     const next = { ...task, cwd, id: verdict, run_log: logPath, base_commit: base, project_root: root, worktree_path: cwd };
     const run = { record: next, live: next, runId: "run-" + verdict + "-3", logPath, writeChain: Promise.resolve() };

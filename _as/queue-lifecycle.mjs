@@ -55,6 +55,7 @@ export function advanceCycle(previous,result,policy,now=Date.now()) {
   const {retry,...change}=result;
   const state={...old,...change,updated_at:new Date(now).toISOString(),after:0,errors:0};
   if(state.phase!=="review")delete state.review_queued_at;
+  if(change.phase==="prepare" && !change.branch_review)delete state.branch_review;
   const reason=String(change.reason??"").slice(0,8000);
   if(reason)state.reason=reason;
   else if(change.phase!=="repair")delete state.reason;
@@ -150,7 +151,7 @@ export function beforeBuildChannel(policy,owner,root=fileURLToPath(new URL("./da
     complete(task,req,result) {
       if(!this.pending(task,req))return;
       const reply=result?.screen;
-      const decision=reply?.verdict==="clean" || reply?.verdict==="issues" ? reply : {verdict:"fallback"};
+      const decision=["clean","advisory","issues"].includes(reply?.verdict) ? reply : {verdict:"fallback"};
       put(join(dir,req.nonce+".json"),{...decision,request:req});
       answered.set(task.id,req.nonce);
     },

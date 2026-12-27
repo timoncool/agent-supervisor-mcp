@@ -48,8 +48,8 @@ export async function waitBuildReview(gate, cancelled, timeoutMs = 12 * 60000 + 
       if (!equal(result.request, gate.request)) return;
       try { unlinkSync(gate.reply); } catch { /* nonce cannot be reused */ }
       if (result.verdict === "fallback") return;
-      if (!["issues", "clean"].includes(result.verdict) || !/^[a-f0-9]{64}$/.test(result.sha256) ||
-          (result.verdict === "issues" && !result.reason?.trim())) return;
+      if (!["issues", "clean", "advisory"].includes(result.verdict) || !/^[a-f0-9]{64}$/.test(result.sha256) ||
+          (result.verdict !== "clean" && !result.reason?.trim())) return;
       return result;
     } catch (error) {
       if (error.code !== "ENOENT") return;

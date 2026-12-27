@@ -148,7 +148,25 @@ function screenKey(job,request,route,sha256) {
   return {version:2,id:job.id,worker:job.worker,contract:job.contract,policy:job.policy,request,route,sha256};
 }
 
-// Only a clean report on the SAME snapshot may replace the second
+// Count authenticated, distinct review rounds, not launches, host failures,
+// owner restarts or repeated delivery of the same receipt. Like runTask,
+// round three may defer only P2/P3. Never erase the original report.
+function branchReview(job,row,findings) {
+  if(!findings.length || !findings.every(f=>f.level===2 || f.level===3) ||
+     job.worker!==row.id || job.run!==row.run_count || !Number.isSafeInteger(job.run) || job.run<3 ||
+     !Number.isSafeInteger(job.returns) || job.returns<2 || !isDigest(job.contract) || !isDigest(job.policy) ||
+     row.attention_reason || row.goal_status && row.goal_status!=="complete" || declaredBlocker(row,job.run))return;
+  const rounds=[];
+  for(let run=job.run-1;run>=Math.max(1,job.run-job.returns);run--){
+    let report;
+    try{report=priorIssues(job,run);}catch{continue;}
+    if(!report?.findings.length)continue;
+    rounds.push({run,sha256:report.sha256});
+    if(rounds.length===2)return {rounds:rounds.reverse(),findings};
+  }
+}
+
+// Only a verified report on the SAME snapshot may replace the second
 // provider call, and only after the original host acceptance and actual
 // Git checkpoint have both been verified through the normal path.
 export function recoverScreen(job,row,pin,route) {
@@ -157,14 +175,15 @@ export function recoverScreen(job,row,pin,route) {
     if(checks.passed!==true || checks.status!=="passed" || checks.run!==job.run ||
        row.exit_code!==0 || row.status!=="completed" || !sha(pin.head))return;
     const review=checks.pre_review,req=review.request;
-    if(review.verdict!=="clean" || !isDigest(review.sha256) || !isDigest(req.owner) ||
+    if(!["clean","advisory"].includes(review.verdict) || !isDigest(review.sha256) || !isDigest(req.owner) ||
        !/^[a-f0-9-]{36}$/.test(req.nonce) || req.worker!==row.id || row.id!==job.worker ||
        req.run!==job.run || job.run!==row.run_count || req.run!==pin.run || req.base!==pin.base ||
        req.tree!==pin.tree || !sha(pin.tree) || req.pid!==row.run_host_pid)return;
     const file=ticketReport(job,req),body=readBytes(file);
-    if(digest(body)!==review.sha256 || !equal(read(file+".receipt"),screenKey(job,req,route,review.sha256)) ||
-      parseReviewFindings(body.toString("utf8")).length)return;
-    return {ok:true,findings:[],model:route.model,runner:route.runner,reused:true,reviewFile:file,sha256:review.sha256};
+    if(digest(body)!==review.sha256 || !equal(read(file+".receipt"),screenKey(job,req,route,review.sha256)))return;
+    const findings=parseReviewFindings(body.toString("utf8"));
+    if(review.verdict==="clean" ? findings.length : !branchReview(job,row,findings))return;
+    return {ok:true,findings,model:route.model,runner:route.runner,reused:true,reviewFile:file,sha256:review.sha256};
   }catch{return;}
 }
 
@@ -177,7 +196,7 @@ export function screenNegative(job,row,route) {
   try {
     const report=priorIssues(job,job.run-1);
     if(report?.tree!==job.request.tree || report.base!==job.request.base ||
-       !equal(report.route,route) || !report.findings.length)return;
+       !equal(report.route,route) || !report.findings.length || branchReview(job,row,report.findings))return;
     return {verdict:"issues",reason:report.findings.map(f=>f.text).join("\n").slice(0,6000),
       source:"unchanged",previous_run:job.run-1,sha256:report.sha256};
   }catch{ /* missing or stale receipt: review the new submission */ }
@@ -212,7 +231,8 @@ async function screenSubmission(job,io,current,verify) {
   const tmp=result.reviewFile+"."+randomUUID()+".tmp";
   writeFileSync(tmp,JSON.stringify(screenKey(job,req,route,sha256))+"\n",{flag:"wx",mode:0o600,flush:true});
   renameSync(tmp,result.reviewFile+".receipt");
-  return {screen:{verdict:findings.length?"issues":"clean",sha256,
+  const verdict=!findings.length ? "clean" : branchReview(job,fresh.row,findings) ? "advisory" : "issues";
+  return {screen:{verdict,sha256,
     ...(findings.length?{reason:findings.map(f=>f.text).join("\n").slice(0,6000)}:{})}};
 }
 
@@ -571,7 +591,7 @@ function unchangedRejection(job,pin,route,row) {
   // Construct the previous key explicitly: no interrupted/legacy fallback.
   const previous={id:job.id,worker:job.worker,policy:job.policy,contract:job.contract,run};
   const old=recoverReview(file,previous,{...pin,run},route,row);
-  if(!old?.findings.length)return;
+  if(!old?.findings.length || branchReview(job,row,old.findings))return;
   const issue=old.findings.map(f=>f.text).join("\n");
   return {phase:"repair",reason:issue,unchanged_from:run,negative_sha256:old.sha256,rejected_tree:pin.tree,rejected_base:pin.base};
 }
@@ -763,12 +783,27 @@ export async function cycleAction(job,io={}) {
       check(equal(parseReviewFindings(report.toString("utf8")),result.findings),"review_changed");
       storeReview(file,job,pin,route,reviewed.report_sha256);
     }
-    if(result.findings.length)return {phase:"repair",reason:result.findings.map(f=>f.text).join("\n"),
+    const deferred=lstatSync(result.reviewFile+".receipt",{throwIfNoEntry:false})?.isFile() &&
+      branchReview(job,fresh.row,result.findings);
+    if(result.findings.length && !deferred)return {phase:"repair",reason:result.findings.map(f=>f.text).join("\n"),
       review_file:result.reviewFile,reviewed};
-    return {phase:"prepare",reviewed,review_file:result.reviewFile,review_runner:result.runner,review_model:result.model};
+    if(deferred){
+      // Interrupted reviews without their original receipt are negative evidence only.
+      const signed=result.reviewFile===file ? recoverReview(file,job,pin,route,row,io.git) : recoverScreen(job,row,pin,route);
+      check(signed && signed.sha256===reviewed.report_sha256 &&
+        equal(deferred.findings,signed.findings) && lstatSync(result.reviewFile+".receipt",{throwIfNoEntry:false})?.isFile(),
+        "review_changed");
+    }
+    return {phase:"prepare",reviewed,review_file:result.reviewFile,review_runner:result.runner,review_model:result.model,
+      ...(deferred?{branch_review:{...deferred,run,report_sha256:reviewed.report_sha256}}:{})};
   }
   check(["prepare","publish"].includes(job.phase) && job.reviewed?.run===run && job.reviewed.base===row.base_commit &&
     isDigest(job.reviewed.report_sha256) && digest(readBytes(job.review_file))===job.reviewed.report_sha256,"review_changed");
+  const findings=parseReviewFindings(readBytes(job.review_file).toString("utf8"));
+  if(job.branch_review || findings.length){
+    const deferred=branchReview(job,row,findings);
+    check(deferred && equal(job.branch_review,{...deferred,run,report_sha256:job.reviewed.report_sha256}),"review_changed");
+  }
   const publication=job.phase==="publish";
   if(publication)check(sha(job.candidate),"missing_prepared_head");
   const reply=await cli("land_worker",{...args,onto:root.branch,reviewed:job.reviewed,

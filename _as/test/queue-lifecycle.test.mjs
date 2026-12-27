@@ -1439,3 +1439,61 @@ test("an older review helper drains only for the exact current parent lease and 
   writeFileSync(file+".dispatcher.lock",JSON.stringify({pid,token:"other"}));
   assert.equal(check(),false);
 });
+
+test("third verified review carries P2/P3 to branch review without skipping host or candidate checks",async t=>{
+  const {project,brief,row,task,file,policy}=fixture(t);
+  const {parseReviewFindings}=await import("../supervisor-autoreview.mjs");
+  const root=startAttempt(task,null,policy);
+  let calls=0,prepares=0,publishes=0;
+  const io={context:()=>({passed:true,root:project,brief,row,task}),cli:(_tool,args)=>{
+    if(args.checkpoint_run)return {checkpoint:{base:hash,head,tree,run:row.run_count}};
+    const integration={candidate,parent:hash,report_sha256:args.reviewed.report_sha256};
+    if(args.prepare_only){prepares++;return {prepared:true,candidate,integration};}
+    assert.equal(args.prepared_head,candidate);
+    publishes++;return {head:candidate,integration};
+  },git:()=>({status:0,stdout:"diff"}),review:(input,opts)=>{
+    calls++;
+    const reviewFile=join(opts.outDir,"review-test-0-r"+opts.round+".txt");
+    const body="- [P2] warning\n- [P3] detail"+(opts.round===4?"\n- [P1] regression":"");
+    writeFileSync(reviewFile,body);
+    return {ok:true,reviewFile,sha256:digest(body),findings:parseReviewFindings(body),...reviewRoute(input)};
+  }};
+  const at=run=>({...root,file,run,returns:run-1});
+  for(const run of [1,2]){
+    row.run_count=run;
+    assert.equal((await cycleAction(at(run),io)).phase,"repair");
+  }
+  row.run_count=3;
+  row.goal_status="complete";
+  const request={worker:row.id,run:3,base:hash,tree,owner:digest("owner"),pid:33,
+    nonce:crypto.randomUUID()};
+  const screen={...at(3),request,phase:"screen"};
+  const early=await cycleAction(screen,{...io,context:()=>({...io.context(),screen:true})});
+  assert.equal(early.screen.verdict,"advisory");
+  row.run_host_pid=33;
+  row.acceptance_results=JSON.stringify({run:3,status:"passed",passed:true,pre_review:{...early.screen,request}});
+  assert.equal((await cycleAction(at(3),{...io,context:()=>({...io.context(),passed:false,repair:"Acceptance: failed"})})).phase,"repair");
+  const accepted=await cycleAction(at(3),io);
+  assert.equal(accepted.phase,"prepare");
+  assert.equal(calls,3);
+  assert.deepEqual(accepted.branch_review.findings.map(f=>f.level),[2,3]);
+  assert.deepEqual(accepted.branch_review.rounds.map(r=>r.run),[1,2]);
+  assert.equal(accepted.branch_review.report_sha256,accepted.reviewed.report_sha256);
+  const prep={...at(3),...accepted};
+  await assert.rejects(cycleAction({...prep,branch_review:undefined},io),/review_changed/);
+  const publish=await cycleAction(prep,io);
+  assert.equal(publish.phase,"publish");
+  const done=await cycleAction({...prep,...publish},io);
+  assert.deepEqual(done,{phase:"landed",head:candidate});
+  assert.equal(prepares,1);assert.equal(publishes,1);
+  row.goal_status="blocked";
+  await assert.rejects(cycleAction(prep,io),/review_changed/);
+  assert.equal((await cycleAction(at(3),io)).phase,"repair");
+  row.goal_status="complete";
+  assert.equal((await cycleAction(at(3),io)).phase,"prepare");
+  row.run_count=4;
+  assert.equal((await cycleAction(at(4),io)).phase,"repair");
+  row.run_count=5;
+  assert.equal((await cycleAction({...at(5),contract:digest("changed")},io)).phase,"repair");
+  assert.equal(prepares,1);assert.equal(publishes,1);
+});
