@@ -1,12 +1,17 @@
 import { z } from "zod";
-import { applyCleanupOp, cleanupHistoryOp, cleanupPlanOp, landCodexWorkerOp, verifyDeliveryPushOp } from "../handlers/delivery.js";
+import { applyCleanupOp, cleanupHistoryOp, cleanupPlanOp, landCodexWorkerOp, manualIntegrationSchema, reviewedSchema, verifyDeliveryPushOp } from "../handlers/delivery.js";
 import { defineTool, run } from "./run.js";
 
 export const landWorkerTool = defineTool("land_worker", {
   title: "Land a worker's commits",
-  description: "Cherry-pick the worker's commits onto the branch checked out where it was dispatched. commit_message first commits its uncommitted edits, which is how a sandboxed worker's work gets committed. Refused when acceptance failed or has not run, the target is dirty, or the diff leaves owned_paths; a conflict leaves the target as it was. Read get_worker_diff first.",
+  description: "Read get_worker_diff first. Cherry-pick accepted commits onto the dispatch branch; commit_message checkpoints sandbox edits first. Refuses failed checks, dirty targets and changes outside owned_paths; rolls back conflicts. For an exact manual landing already in Git use manual_integration {head, run, evidence} instead: receipt only, no replay or change to acceptance.",
   inputSchema: {
     task_id: z.string(),
+    reviewed: reviewedSchema.optional().describe("Exact reviewed run, base, worker tip, tree and report digest. Requires onto. Only fast-forward a tested result."),
+    checkpoint_run: z.number().int().positive().optional().describe("Checkpoint owned edits for this exact completed attempt, without landing"),
+    prepared_head: reviewedSchema.shape.head.optional().describe("Commit returned by prepare_only. Refuse if it or its parent changed."),
+    prepare_only: z.boolean().optional().describe("Test and journal the reviewed integration without moving the target"),
+    manual_integration: manualIntegrationSchema.optional().describe("Receipt only: exact reviewed worker changes already on target, even inside a group commit. Does not apply changes or alter acceptance."),
     commit_message: z.string().optional(),
     onto: z.string().optional().describe("Refuse unless the target is on this branch"),
     include_followup_parents: z.boolean().default(false).describe("Land the whole follow-up chain, root first"),
@@ -15,7 +20,9 @@ export const landWorkerTool = defineTool("land_worker", {
     allow_outside_owned: z.boolean().default(false).describe("Only when the user said so")
   }
 }, (args) => run(landCodexWorkerOp, {
-  task_id: args.task_id, onto: args.onto, commitMessage: args.commit_message, includeFollowupParents: args.include_followup_parents,
+  task_id: args.task_id, onto: args.onto, manualIntegration: args.manual_integration,
+  checkpointRun: args.checkpoint_run, reviewed: args.reviewed, prepareOnly: args.prepare_only, preparedHead: args.prepared_head,
+  commitMessage: args.commit_message, includeFollowupParents: args.include_followup_parents,
   commitMessages: args.commit_messages, ignoreAcceptance: args.ignore_acceptance, allowOutsideOwned: args.allow_outside_owned
 }));
 

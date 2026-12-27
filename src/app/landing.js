@@ -1,11 +1,10 @@
 // Landing a worker's commits where they were dispatched from.
 //
-// A worker's commits live on its own branch inside its own worktree. Getting that
-// work onto the branch the main thread integrates on used to be the main
-// thread's job, one cherry-pick per step, dozens of times per batch. This
-// does the same thing with the same guard rails a careful person would use:
-// the target must be clean, it is never switched to another branch, and a
-// conflict leaves nothing half-applied.
+// Workers commit on separate branches. The integration target must be
+// clean; never switch branches or leave a conflict half-applied.
+import { stageOwned } from "./acceptance-tree.js";
+import { detectSquash } from "./landing-squash.js";
+import { integratedEolReceipt } from "./landing-eol.js";
 import { findOutsideOwnedChanges } from "../domain/owned-changes.js";
 import { runGit } from "../infra/git.js";
 import { filterWorkspaceSetupChanges, parsePorcelainLine, readWorktreeChanges, readWorktreeDiff, resolveWorktreeBase, workspaceSetupIgnorePaths, worktreeRef } from "../infra/worktree.js";
@@ -175,7 +174,7 @@ function acceptanceRefusal(task) {
 }
 
 // The integration checkout must exist, be on the expected branch and be clean.
-function targetState(task, onto) {
+export function targetState(task, onto) {
   const target = task.project_root;
   if (!task.worktree_path || !existsSync(task.worktree_path)) {
     return { error: "no_worktree", reason: "this worker has no worktree (it ran in place), so there is no worker branch to land" };
@@ -200,7 +199,7 @@ function targetState(task, onto) {
   return { branch };
 }
 
-function ownershipRefusal(task) {
+export function ownershipRefusal(task) {
   const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), { maxChars: 0, ignorePaths: workspaceSetupIgnorePaths(task) });
   if (diff.error) return { error: "ownership_unverified", reason: "cannot prove the complete diff before landing", diff_error: diff.error };
   const paths = [...filterWorkspaceSetupChanges(task, readWorktreeChanges(task.worktree_path, worktreeRef(task))),
@@ -210,10 +209,8 @@ function ownershipRefusal(task) {
   return null;
 }
 
-// Commits the worker's uncommitted edits as one commit when a message is
-// given. A workspace-write worker cannot commit: its sandbox keeps .git
-// read-only.
-function commitForWorker(task, commits, { commitMessage, allowOutsideOwned }) {
+// Commit on behalf of a workspace-write worker whose .git is read-only.
+export function commitForWorker(task, commits, { commitMessage, allowOutsideOwned }) {
   let uncommitted = porcelainPaths(git(task.worktree_path, ["--no-optional-locks", "status", "--porcelain"]));
   let committedForWorker = null;
   if (uncommitted.length === 0 || !commitMessage) return { uncommitted, committedForWorker };
@@ -222,10 +219,11 @@ function commitForWorker(task, commits, { commitMessage, allowOutsideOwned }) {
     else {
       const owned = findOutsideOwnedChanges(task, []).mapping.map((entry) => relative(task.worktree_path, entry.worker));
       if (owned.length === 0) return { error: "outside_owned_paths", reason: "the worker left uncommitted changes but owns no landable path" };
-      git(task.worktree_path, ["add", "-A", "--", ...owned]);
+      stageOwned((args, options) => runGit(task.worktree_path, args, options), owned);
     }
     if (hasStagedChanges(task.worktree_path)) {
-      git(task.worktree_path, ["commit", "-q", "-m", commitMessage]);
+      runGit(task.worktree_path, ["commit", "-q", "-m", commitMessage],
+        { env: { ...process.env, ...identityEnv(task.worktree_path) } });
       committedForWorker = git(task.worktree_path, ["rev-parse", "HEAD"]).trim();
       commits.push(committedForWorker);
     }
@@ -252,6 +250,7 @@ function splitAlreadyLanded(task, target, targetHead, base, commits) {
     proof.unseenOnTarget = sides.filter((line) => line.startsWith("<")).length;
     proof.alreadyLanded = commits.filter((sha) => !pending.has(sha));
     proof.pending = commits.filter((sha) => pending.has(sha));
+    if (detectSquash(git, proof, commits, target, base, workerHead, targetHead)) return proof;
     try {
       ({ matches: proof.matches, complete: proof.matchComplete, head: proof.matchedHead } = matchAlreadyLanded(
         task.worktree_path, target, targetHead, base, proof.alreadyLanded, workerHead
@@ -354,7 +353,7 @@ export function landWorker(task, { onto = null, commitMessage = null, ignoreAcce
   const base = resolveWorktreeBase(task.worktree_path, worktreeRef(task));
   if (!base) return { error: "no_base_commit", reason: "the commit this worker started from is unknown, so its commits cannot be told apart" };
   const outside = allowOutsideOwned ? null : ownershipRefusal(task);
-  if (outside) return outside;
+  if (outside) return integratedEolReceipt(git, task, base, branch, outside, commitMessage) ?? outside;
   let commits;
   try {
     commits = lines(git(task.worktree_path, ["rev-list", "--reverse", `${base}..HEAD`]));

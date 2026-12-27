@@ -103,4 +103,3 @@ export function cacheRoots(options = {}) {
   }
   return [...new Set(roots)];
 }
-

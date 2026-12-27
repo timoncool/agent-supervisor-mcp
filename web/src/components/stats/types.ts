@@ -11,6 +11,7 @@ export interface DayStats {
   reworks: number;
   fable: number;
   manual_fixes: number;
+  manual_landings: number;
   review_ok: number;
   lead_notes: number;
   input_tokens: number;

@@ -2,7 +2,7 @@ import { runIsOver, TERMINAL_STATUSES } from "../../domain/status.js";
 import { parseWorkerReportForRun } from "../../domain/worker-report.js";
 import { decodeJson, ensureFilesystem, openDb, runIdFor } from "./db.js";
 import { appendTaskEvent, completeRunRecord, readTaskEvents } from "./events.js";
-import { isPidAlive, neverStarted, readActiveTasks, rowToTask, writeTask } from "./tasks.js";
+import { isPidAlive, neverStarted, readActiveTasks, rowToTask, reconcileIfCurrent } from "./tasks.js";
 import { createHash } from "node:crypto";
 
 // A terminal row whose acceptance run was cut short: the MCP process that
@@ -23,7 +23,7 @@ async function reconcileInterruptedAcceptance() {
     const durable = (await readTaskEvents(task.id, 1, ["supervisor.acceptance"]))[0] ?? null;
     if (durable && durable.run === task.run_count) {
       const reportInvalid = task.attention_reason === "invalid_report";
-      await writeTask({
+      reconcileIfCurrent(task, {
         ...task,
         status: reportInvalid ? "completed" : task.status,
         exit_code: task.exit_code ?? (reportInvalid ? 0 : null),
@@ -35,7 +35,7 @@ async function reconcileInterruptedAcceptance() {
       });
       continue;
     }
-    await writeTask({
+    reconcileIfCurrent(task, {
       ...task,
       acceptance_results: { ...task.acceptance_results, status: "interrupted", passed: null, finished_at: now },
       current_action: "Acceptance interrupted: the supervisor process exited while running the checks",
@@ -74,7 +74,7 @@ function recoveredEvidenceFor(task, structuredReport) {
   return evidence;
 }
 
-function recoveredRow(task, recoveredEvidence, now) {
+export function recoveredRow(task, recoveredEvidence, now) {
   const reportInvalid = recoveredEvidence.structured_report?.valid === false && !task.guard_policy?.preflight;
   const attentionReason = task.attention_reason ?? (reportInvalid ? "invalid_report" : null);
   const staleExitError = /did not record the process exit|process disappeared/i.test(task.error ?? "");
@@ -118,7 +118,7 @@ async function recoverTerminalTurn(task) {
   const recoveredEvidence = recoveredEvidenceFor(task, structuredReport);
   const now = new Date().toISOString();
   const recoveredTask = recoveredRow(task, recoveredEvidence, now);
-  await writeTask(recoveredTask);
+  if (!reconcileIfCurrent(task, recoveredTask)) return false;
   await completeRunRecord(recoveredTask, task.run_count);
   await appendTaskEvent(task.id, {
     type: "supervisor.exit_recovered",
@@ -146,7 +146,7 @@ export async function reconcileDetachedActiveTasks() {
     && (!task.acceptance_results || ["interrupted", "cancelled"].includes(task.acceptance_results.status))
     && Date.now() - Date.parse(task.updated_at) > 5000);
   for (const task of incomplete) {
-    await writeTask({ ...task, status: "lost", phase: null,
+    reconcileIfCurrent(task, { ...task, status: "lost", phase: null,
       error: task.acceptance_results?.status === "interrupted"
         ? "Worker ended but its supervisor did not record the process exit before acceptance; resume this run"
         : "Worker ended but its supervisor did not record the process exit; recover this run before treating it as complete",
@@ -162,7 +162,7 @@ export async function reconcileDetachedActiveTasks() {
     if (await recoverTerminalTurn(task)) continue;
     const now = new Date().toISOString();
     const vanished = Boolean(task.pid);
-    await writeTask({
+    reconcileIfCurrent(task, {
       ...task,
       status: "lost",
       phase: null,

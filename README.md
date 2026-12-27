@@ -6,7 +6,9 @@
 
 *One lead. Parallel workers. A review before each merge.*
 
-**Give Codex or Claude Code several independent tasks. Each worker edits a separate Git worktree. See who is coding, which tests are running and what needs your review.**
+**Give Codex or Claude Code several independent tasks. Each worker edits a separate Git worktree. See who is coding, which tests are running and what has reached Git.**
+
+[Autonomous queue: diagnose stalls, tune concurrency and batch Cargo checks](docs/cargo-throughput.md). With a complete registered contract and an authorized local target, the owner handles dispatch, review, repair and verified local landing without a chat driving each step.
 
 [![Quick start](https://img.shields.io/badge/Quick_start-Codex_·_Claude_Code-7c3aed?style=for-the-badge)](#quick-start)
 [![Queue examples](https://img.shields.io/badge/Examples-Rolling_queue-0078D6?style=for-the-badge)](examples/rolling-queue/README.md)
@@ -77,7 +79,7 @@ Compared with [zriyox 2.1.1](https://github.com/zriyox/agent-supervisor-mcp/tree
 | Model choice | Per-call model and effort | Optional named profiles shared by probe and worker. Explicit choices take priority. |
 | Rework | Resume an existing task | Optional per-session ceiling on returns per task, preserved across rebases. |
 | Windows | Shell-oriented examples | PowerShell-aware commands and handling for standalone Codex launched from a desktop client. |
-| Acceptance | Sequential commands | Opt-in overlap for recognized, matching UI and Rust suites. Unrecognized commands stay sequential. |
+| Acceptance | Sequential commands | Opt-in overlap for recognized, matching UI and Rust suites. Unrecognized commands stay sequential. On Windows, overlapping worktrees leave shared Cargo acceptance to the host instead of running it twice. Hosts take turns per shared target before the command timeout starts. |
 | Storage | Worktrees under Supervisor home | Put worktrees on a separate disk without moving the database. |
 | Updates | npm update logic and skill sync at startup | Explicit setup and Git updates. Starting MCP does not overwrite your skill. |
 
@@ -93,7 +95,7 @@ Try this in a repository with an existing test suite:
 
 1. The lead checks the base, supplies `owned_paths`, context, acceptance commands and a success criterion. Run `preflight_worker` before `create_worker`.
 2. Follow `wait_workers` or `poll_workers`. A completed worker can still have tests in progress. Match the acceptance run to the current attempt in `get_worker`.
-3. Inspect `get_worker_diff`. Record the decision with `note_worker`. Use `resume_worker` with a reproduction or `land_worker` for accepted work. Verify the integrated scenario.
+3. Inspect `get_worker_diff`. Record the decision with `note_worker`. Use `resume_worker` with a reproduction or `land_worker` for accepted work. A confirmed land releases the clean checkout without polling. The branch, diff and evidence remain available. Verify the integrated scenario.
 4. After a restart, match the existing IDs with `find_works` before creating replacements. **Done is not landed.**
 
 ## Profiles and limits
@@ -142,7 +144,7 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 | `get_worker` | One worker: status, report, real commands with exit codes, acceptance |
 | `get_worker_diff` | What the worker changed: file index, then patches page by page |
 | `ask_worker` | A side question to a read-only fork of the worker's thread |
-| `land_worker` | Lands the accepted work on your branch; refuses failed or stale acceptance |
+| `land_worker` | Lands accepted work and recognizes exact squashes and unchanged CRLF checkouts. Use `manual_integration` to record an exact manual or grouped integration without replaying it or changing test results. |
 | `verify_push` | Proves the landed commit is on the remote branch |
 | `cleanup` | Plans and removes worktrees that are safe to remove |
 | `find_works` | Finds workers of a session or by text |
@@ -154,7 +156,9 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 | Variable | What it does |
 |---|---|
 | `SUPERVISOR_HOME` | where the state, logs and worktrees live (default: `~/.agent-supervisor`) |
-| `SUPERVISOR_WORKTREES_DIR` | optional directory for worktrees; use the same path for all processes |
+| `SUPERVISOR_WORKTREES_DIR` | optional directory for new worktrees; each worker records its root |
+| `SUPERVISOR_MANAGED_WORKTREES_DIRS` | trusted absolute roots for older worktrees (PATH separator) |
+| `AGENT_SUPERVISOR_NO_AUTO_CLEANUP` | set to `1` to disable automatic removal, including after landing |
 | `SUPERVISOR_UI_CHECKS` | `parallel` enables overlap for recognized suites only |
 | `CODEX_HOME` | a separate Codex config for the workers: its own login, `AGENTS.md`, model providers |
 | `CODEX_BIN` | the Codex executable, when it is not found on `PATH` |
@@ -233,7 +237,7 @@ I build open-source software and do AI research. Most of what I create is free a
 <a href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=USD"><img src=".github/donate/en-lava-button-7bb523e7.svg" alt="From any country, including China. One-time donation · Monthly support. Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP" width="450"></a>&nbsp;&nbsp;<a href="https://boosty.to/neuro_art"><img src=".github/donate/en-boosty-button-024a53dd.svg" alt="From Russia, Belarus or CIS. Monthly subscription. Visa / Mastercard from any country (USD, EUR) · Russian cards (Mir) · SBP · SberPay" width="370"></a>
 </p>
 <p>
-<a href="https://github.com/timoncool/timoncool/blob/main/DONATE.md"><b>All the ways to support, with instructions</b></a> · <a href="https://timoncool.github.io/YuE2-Studio/donate.html">on the site</a>
+<a href="https://github.com/timoncool/timoncool/blob/main/DONATE.md"><b>All the ways to support, with instructions</b></a> · <a href="https://timoncool.github.io/ACE-Step-Studio/donate.html">on the site</a>
 </p>
 <!-- donate:end -->
 

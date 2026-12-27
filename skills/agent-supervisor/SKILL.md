@@ -1,13 +1,23 @@
 ---
 name: agent-supervisor
-description: 用 Codex CLI 或 Claude Code 当 worker，并行做可独立验收的功能包，每路一个 Git worktree，能派单、等待、验收、恢复、合入和清理。用户说“派 codex”“派 claude”“并行跑”“多 agent”“接回旧 worker”时使用。
+description: Codex System и Agent Supervisor. По явной просьбе «через супервизор», «кодекс систем», «раздай воркерам», «прими работы» или «восстанови очередь» веди независимые пакеты через CLI или MCP с изоляцией worktree, проверкой и интеграцией. Не подменяй встроенных сабагентов Codex без запроса.
 ---
 
+## Codex System · Astra 6.3 · 20.12.2026
+
+В рабочем пространстве Codex System ($SUPERVISOR_HOME = каталог _as в его корне) приоритет у superpowers/cluster/CODEX-SYSTEM.md и _as/model-policy.json. Это отдельные процессы Supervisor, не встроенные сабагенты. Ведущий Codex Astra High, обычный работник Astra Medium. Для preflight_worker и create_worker используй одинаковый worker_profile: standard / complex / mechanical / economy. Явные model и reasoning_effort приоритетны; не копируй Sol из старого брифа. Нестандартные провайдеры не переназначай. Только в supervisor-autoreview.mjs: review_profile=critical для сложной проверки. Не передавай поля review_* прямому MCP.
+
+Сначала node $SUPERVISOR_HOME/codex-system.mjs doctor и сверка по ID. Приёмка: фактические команды и exit codes текущего запуска, неверные или пропущенные тесты не засчитывать, дифф тестов и весь дифф, общий сценарий после интеграции. done не равно landed. Публикация отдельно от локального вливания.
+
+**Как оценивать скорость.** Сверяй вливания за интервал и остаток открытых ТЗ, отдельно первые выдачи, повторы, ожидание и фактические проверки. Изменение лимита кодеров не решает затор сборки. Для Cargo совместимые работы собираются вместе, фильтры и результаты сохраняются по каждому ТЗ, сбой локализуется. Прогрев `--no-run` не тест. Не меняй команды, не чисти живой кэш и не запускай второго владельца. Сверь реально загруженную версию и события попытки, прежде чем объявлять выкатку.
+
+**Автоочередь Codex System — один владелец, без дежурного чата.** Вход: полные проверяемые ТЗ с командами, границами записи, зависимостями, маршрутом и целевой веткой. Ведущий готовит эти ТЗ и проверяет итог перед выпуском. Между ними Supervisor сам проверяет контракты, запускает пробы, заполняет свободные места, проверяет результат, отправляет замечания тому же исполнителю, перепроверяет и вливает локально. При повторных неудачах — диагностика внутри Supervisor. Явные остановки, права и проверки не отменять.
+
+Проверить doctor, worker_id + run по БД, рабочий SHA, привязку сессии и владельца. Для зарегистрированной активной очереди с включённым wake и проверенным целевым проектом без действующего диспетчера: `node _as/queue-owner.mjs --queue _as/queues/NAME.json --autonomous`. Если владелец уже работает, не стартовать второго. `node _as/queue-capacity.mjs _as/queues/NAME.json N` меняет число пишущих без остановки; без N — текущий лимит. Это не число отчётов, проверок и ожиданий. Не заводить ручные решения, не подменять БД и не дублировать resume/land. Отдельный `supervisor-autoreview.mjs --no-land` — ручной режим, не автопилот.
+
+Для студий — CODEX-SYSTEM §3 и ~/.codex/skills/studio-iteration/SKILL.md только ведущему. Кто исследовал код через Serena, тот лично готовит замкнутый пакет. Команды приёмки из QUEUE дословно в task и acceptance.commands. Девять позиций — для проверки полноты, не обязательная форма. Цель — ноль разведки у работника; не добавлять ему глобальные скиллы, MCP, историю, эти инструкции и повторы его AGENTS. После сжатия сверить все ID с БД до выдачи.
+
 # agent-supervisor
-
-Match worker_profile in preflight_worker and create_worker. Probes keep hashes and constraints, not file bodies. Prepare independent briefs early; refill at the last spare or record the dependency. Review oldest first using the current run, not a prior retry: verify tests, inspect test changes and the full diff, then integrate and verify. Neither completion nor a manual note proves landing. Reconcile IDs before restarting; never duplicate live workers.
-
-Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo":10}}` permits ten returns per task in session demo, excluding the initial run. Omitted sessions are unaffected. On session_returns_exhausted inspect the current result instead of looping.
 
 主线程负责拆包、定写集、准备环境、验收和合入。worker 只在自己的 worktree 里完成一个功能包，不负责编排，也不负责交付到远端。
 
@@ -75,7 +85,7 @@ Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo"
 | `sandbox.mode` | 默认 `workspace-write`。这个沙箱不能 commit，是正常边界；不要为了提交改用 `danger-full-access` |
 | `sandbox.allowed_commands` | 会执行、会写入或有副作用的验证命令。只读命令有白名单；末尾 `*` 表示前缀匹配 |
 | `sandbox.forbid` | 明确禁止的命令片段，优先于 allowed_commands 和 acceptance |
-| `acceptance.commands` | worker 退出后由 supervisor 在 worktree 里执行，全部退出 0 才算过。自查：PowerShell `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，POSIX `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列由宿主在退出后执行 |
+| `acceptance.commands` | worker 退出后由 supervisor 在 worktree 里执行，全部退出 0 才算过。自查：PowerShell `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，POSIX `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列由宿主在退出后执行；Windows 并行 Git 工作树共用显式可写 Cargo 目标目录时同样由宿主跑完整列表，待验收不等于通过。 同目标的宿主检查在命令计时前排队。 |
 | `depends_on` | 上游 task id。上游必须已结算、验收通过并 land，且本路 base 包含它 |
 | `followup_of` | 接着一路已结束的 worker 干：从它的分支切新 worktree，没给的参数沿用它的 |
 | `runner` | 用哪个 CLI 当 worker：`codex`（默认）或 `claude`。`claude` 没有系统沙箱：只能 `git_worktree` 或 `read_only_in_place`，shell 只放行只读命令和 `sandbox.allowed_commands` 里声明的命令，不支持 `ask_worker`。preflight 和正式派单要用同一个 runner |
@@ -106,7 +116,8 @@ Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo"
 2. `get_worker_diff`：先看文件和 hunk 索引，再按 `file` + `hunk` / `cursor` 分页读 patch。它说做了什么不算，diff 里有才算。
 3. 对不上就 `ask_worker`。旁路只读，不改 worker 线程。
 4. 要改就 `resume_worker`。主线前进时带 `rebase_onto: "HEAD"`。原生 goal 未明确 complete 时，续跑会省略 output schema，避免 `ActiveTurnOutputSchemaMismatch`。
-5. 验收和 diff 都过了，`land_worker` 带 `commit_message`。
+5. 验收和 diff 都过了，`land_worker` 带 `commit_message`。若已手动压缩合入，核对 `match_complete` 和 `matched_head`，不要重复应用。已合入的提交如仅有字节不变的 CRLF 误报，可补记凭证，不得放宽文件范围。
+手动合入后，单独调用 `land_worker`，传 `manual_integration: {head, run, evidence}`（该任务最后改动的完整目标 SHA、当前轮次、主线程审查与集成测试日志）。只核对已提交的精确净改动，可跨提交或与其他任务同批；不重放，不更改原验收。核对 `matched_head`。替代方案、放弃和 `manual_fix` 备注不算合入。
 
 每次审查决定后用 `note_worker` 记 `review_ok`、`rework` 或 `escalated` / `fable` / `manual_fix` / `note`；worker 结束且验收通过后才能记 `review_ok`。
 
@@ -123,7 +134,7 @@ Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo"
 | worker 变 `timed_out` | 时间预算用完被停掉，不会自动重试。先看已有改动；`run_time_limit` 可以 `resume_worker`（每轮重新计时），`total_time_limit` 只能 `followup_of` 带新 `limits` 接续 |
 | worktree 落后主线 | `resume_worker` 带 `rebase_onto: "HEAD"` |
 | worker 失败 | 先看 `failure`：`source` 是 `auth`（登录或 key，重试没用）、`provider`（上游，`retryable` 为 true 就等一会再 resume）、`runner_config`（配置或模型名）、`workspace_setup`、`model_output`、`acceptance`、`time_limit`、`worker_process`。进程非零退出时 `failure.detail` 是它 stderr 的最后一行 |
-| worktree 被清掉了 | 照常 `resume_worker` / `land_worker` / `get_worker_diff` / `ask_worker`，会从分支切回来 |
+| worktree 被清掉了 | `get_worker_diff` 直接读分支，不重建目录；需要继续工作时用 `resume_worker` 恢复 |
 
 审批、认证、权限、quota 和时间限制造成的停顿不会被自动重试。
 
@@ -133,7 +144,7 @@ Optional SUPERVISOR_HOME/session-limits.json: `{"version":1,"maxReturns":{"demo"
 
 1. 主线程自己的改动要 commit 并 push。集成分支 push 后用 `verify_push` 证明 landed head 已到远端。它只验证，不替你 push。
 2. worker 分支通常不 push。
-3. 清理是自动的：已合入或没有改动的 worktree 在轮询时直接删；没合入的保留 7 天，到期先把未提交改动存进它的分支再删。分支、事件、日志、证据永远保留。
+3. `land_worker` 确认合入后立即释放安全且干净的 worktree，无需轮询。若被占用，服务会重试。未合入的改动默认保留 7 天，清理前先提交到 worker 分支。分支、事件、日志、证据永远保留。
 4. 想知道某个 worktree 为什么还在，或想立刻清：`cleanup` 的 `action: "plan"` 看判定，`action: "apply"` 带 `plan_id` 和 `item_ids` 清 SAFE 项。
 
 ## 常见坑

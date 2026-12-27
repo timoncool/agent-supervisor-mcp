@@ -76,12 +76,13 @@ export const resumeWorkerTool = defineTool("resume_worker", {
   inputSchema: {
     task_id: z.string(),
     prompt: z.string(),
+    expected_run: z.number().int().positive().optional().describe("Resume only this settled attempt, and never after delivery"),
     rebase_onto: z.string().optional().describe("Commit or branch to rebase the worktree onto before continuing"),
     context_files: z.array(z.object({ path: z.string(), sha256: z.string().optional() })).max(20).optional().describe("Replaces the worker's context files"),
     acceptance: acceptanceShape.describe("Replaces the stored acceptance commands; an empty list clears them")
   }
 }, (args) => run(resumeCodexWorkerOp, {
-  task_id: args.task_id, prompt: args.prompt, rebaseOnto: args.rebase_onto, context: args.context_files,
+  task_id: args.task_id, prompt: args.prompt, expectedRun: args.expected_run, rebaseOnto: args.rebase_onto, context: args.context_files,
   acceptance: acceptanceCommands(args.acceptance?.commands)
 }));
 

@@ -40,7 +40,7 @@ function costOf(model, usage) {
 function emptyDay(date) {
   return {
     date, dispatched: 0, accepted: 0, acceptance_failed: 0, landed: 0, failed: 0,
-    probes: 0, reworks: 0, fable: 0, manual_fixes: 0, review_ok: 0, lead_notes: 0,
+    probes: 0, reworks: 0, fable: 0, manual_fixes: 0, manual_landings: 0, review_ok: 0, lead_notes: 0,
     input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, credits: 0, usd: 0
   };
 }
@@ -66,6 +66,7 @@ function countEvents(db, since, at, modelRow) {
       else if (failed) bucket.acceptance_failed += 1;
     } else if (event.event_type === "supervisor.landed") {
       bucket.landed += 1;
+      if (payload.source === "manual_integration") bucket.manual_landings += 1;
     } else if (event.event_type === "turn.completed") {
       const usage = payload.usage ?? {};
       const model = event.model ?? "default";

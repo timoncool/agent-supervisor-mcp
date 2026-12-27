@@ -132,7 +132,37 @@ export interface VersionCheck {
   notice: string | null;
 }
 
+export interface QueueRequirement {
+  id: string;
+  purpose: "typecheck" | "integration";
+  keys?: string[];
+  source_status?: "done" | "landed" | "failed" | "blocked" | "running";
+  source_decision?: QueueTask["decision"];
+  source_phase?: "coding" | "rework" | "queued" | "acceptance" | "probe" | "other";
+}
+
+export type CycleAction = "review" | "repair" | "prepare" | "publish" | "diagnose";
+export type CycleStage = CycleAction | `${CycleAction}Queued` | "checkpoint" | "pickup" | "observing" | "held" | "escalated" | "retry" | "paused";
+
 export interface QueueTask {
+  non_coding?: boolean;
+  build?: { stage: "waiting" | "active" | "group"; size?: number; kind: "acceptance" | "integration"; since: string };
+  cycle?: {
+    stage: CycleStage;
+    next: CycleAction | "pickup" | "observing" | "held" | "escalated";
+    returns: number | null;
+    errors: number;
+    problem: string | null;
+    retry_at: string | null;
+  };
+  decision?: "needed" | "accepted" | "contract";
+  transition_at?: string | null;
+  requires?: QueueRequirement[];
+  waived?: boolean;
+  projection?: boolean;
+  run_count?: number | null;
+  acceptance?: WorkerRow["acceptance"] | "pending";
+  landed_head?: string | null;
   manual_head?: string | null;
   resumed?: boolean;
   finished_at?: string | null;
@@ -148,7 +178,27 @@ export interface QueueTask {
   updated_at: string | null;
 }
 
+export interface QueueRun {
+  worker_id: string;
+  run_count: number;
+  session_id: string;
+  kind: "coding" | "queued" | "testing" | "probe" | "other";
+  relation: "planned" | "outside" | "unlinked";
+  task_id: string | null;
+}
+
+export interface QueueActivity {
+  primary: string;
+  service: string;
+  provider_limit?: number;
+  runs: QueueRun[] | null;
+}
+
 export interface QueueOverview {
+  autonomous?: boolean;
+  paused?: boolean;
+  capacity_error?: boolean;
+  activity?: QueueActivity;
   lead_limit?: number | null;
   dispatcher?: boolean | null;
   name: string;
@@ -232,13 +282,13 @@ export function useWorker(id: string | null) {
   });
 }
 
-// Wave queues live outside the store as plain JSON the dispatcher rewrites,
-// so they are polled on their own light tick independent of the session pages.
+// A receipt can change even when neither the dispatcher nor the session page does.
 export function useQueues() {
   return useQuery({
     queryKey: ["queues"],
+    staleTime: 2 * IDLE_MS,
     queryFn: () => get<{ queues: QueueOverview[] }>("/api/queues"),
-    refetchInterval: (query) => ((query.state.data?.queues ?? []).some((q) => q.active_count > 0) ? LIVE_MS : IDLE_MS)
+    refetchInterval: (query) => (query.state.data?.queues.some(q => q.active_count > 0 || q.activity?.runs?.length) ? LIVE_MS : IDLE_MS)
   });
 }
 

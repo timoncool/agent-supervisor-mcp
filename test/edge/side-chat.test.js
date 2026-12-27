@@ -5,6 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { dispatchArgs, makeRepo, startWebServer, tempHome, waitFor, withMcp, openStore } from "./helpers.js";
 
 const home = await tempHome("supervisor-sidechat-");
@@ -118,21 +119,39 @@ test("an empty question, a bad body, an unknown worker and a wrong method are re
   assert.equal((await web.get(`/api/workers/${worker.id}/chat/x/stream`)).status, 204, "nothing running: 204 for the resume probe");
 });
 
+async function watchTurn(server, watchers) {
+  const until = Date.now() + 15000;
+  let state;
+  do {
+    state = (await server.get(`/api/workers/${worker.id}/chat`)).body;
+    if (state.busy && state.watchers === watchers && state.turns.at(-1)?.status === "running") return state;
+    await delay(35);
+  } while (Date.now() < until);
+  assert.fail(`Expected a running turn with ${watchers} watcher(s); got ${JSON.stringify(state)}`);
+}
+
 test("a page that leaves keeps the turn running, another page attaches and replays, a second question is 409, stop ends it", async () => {
   const hang = await startWebServer({ SUPERVISOR_HOME: home, FAKE_CODEX_SCENARIO: "side-chat-hang" });
   try {
     const controller = new AbortController();
-    const first = post(hang.base, worker.id, "slow", { signal: controller.signal });
-    await new Promise((r) => setTimeout(r, 700));
-    let state = (await hang.get(`/api/workers/${worker.id}/chat`)).body;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+    const first = await post(hang.base, worker.id, "slow", { signal });
+    assert.equal(first.status, 200);
+    const reader = first.body.pipeThrough(new TextDecoderStream()).getReader();
+    let replay = "";
+    while (!replay.includes('"start-step"')) {
+      const { done, value } = await reader.read();
+      assert.equal(done, false, "the hanging turn must start before the page leaves");
+      replay += value;
+    }
+    let state = await watchTurn(hang, 1);
     assert.equal(state.busy, true);
     assert.equal(state.watchers, 1);
     assert.equal(state.turns.at(-1).status, "running");
 
     controller.abort();
-    await first.catch(() => {});
-    await new Promise((r) => setTimeout(r, 300));
-    state = (await hang.get(`/api/workers/${worker.id}/chat`)).body;
+    await reader.cancel().catch(() => {});
+    state = await watchTurn(hang, 0);
     assert.equal(state.busy, true, "the turn keeps running after its page left");
     assert.equal(state.watchers, 0);
 
@@ -141,8 +160,7 @@ test("a page that leaves keeps the turn running, another page attaches and repla
     const attached = await fetch(`${hang.base}/api/workers/${worker.id}/chat/side-x/stream`);
     assert.equal(attached.status, 200);
     assert.equal(attached.headers.get("x-vercel-ai-ui-message-stream"), "v1");
-    await new Promise((r) => setTimeout(r, 300));
-    assert.equal((await hang.get(`/api/workers/${worker.id}/chat`)).body.watchers, 1);
+    assert.equal((await watchTurn(hang, 1)).watchers, 1);
 
     const stopped = (await hang.get(`/api/workers/${worker.id}/chat/stop`, { method: "POST" })).body;
     assert.equal(stopped.stopped, true);
@@ -213,13 +231,15 @@ test("turn.failed becomes a failed turn with the reason, and the session stays u
 test("a board that restarts mid-turn marks the turn interrupted instead of leaving it running forever", async () => {
   const hang = await startWebServer({ SUPERVISOR_HOME: home, FAKE_CODEX_SCENARIO: "side-chat-hang" });
   const controller = new AbortController();
-  const inflight = post(hang.base, worker.id, "cut", { signal: controller.signal });
-  await new Promise((r) => setTimeout(r, 700));
-  assert.equal((await hang.get(`/api/workers/${worker.id}/chat`)).body.busy, true);
-  controller.abort();
-  await inflight.catch(() => {});
-  hang.close();
-  await new Promise((r) => setTimeout(r, 300));
+  const inflight = post(hang.base, worker.id, "cut", { signal: controller.signal }).catch(() => null);
+  try {
+    const live = await watchTurn(hang, 1);
+    assert.equal(live.busy, true);
+  } finally {
+    controller.abort();
+    await inflight;
+    await hang.close();
+  }
   const again = await startWebServer({ SUPERVISOR_HOME: home, FAKE_CODEX_SCENARIO: "side-chat" });
   try {
     const state = (await again.get(`/api/workers/${worker.id}/chat`)).body;

@@ -26,7 +26,7 @@ agent-supervisor-mcp 是一个 MCP server。主线程（Claude Code、Codex 或�
 | worker 的输出塞爆主线程 | 事件写 JSONL，主线程只读压缩过的概览（全部 worker 不超过 7000 字节） |
 | 重启或换会话后接不上 | 每个 work 一行 SQLite，带 `thread_id`；`resume_worker` 接回同一个 Codex 会话 |
 | 分不清跑失败还是进程没了 | 状态机把 `failed` 和 `lost` 分开，失败带来源和错误码 |
-| worker 说做完了其实没有 | 派单带 `acceptance` 验收命令，supervisor 在 worker 退出后自己跑，不过就拒绝合入。PowerShell 自查：`node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列仅由宿主在退出后执行。 |
+| worker 说做完了其实没有 | 派单带 `acceptance` 验收命令，supervisor 在 worker 退出后自己跑，不过就拒绝合入。PowerShell 自查：`node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，核对 JSON；Windows 工作室 heavy.ps1 队列仅由宿主在退出后执行。 Windows 并行工作树共用 Cargo 目标目录时也只由宿主执行完整验收。 宿主按共享 Cargo 目标目录排队，命令启动后才计时。 |
 | 改动留在本地没上线 | `land_worker` 合回主分支，`verify_push` 核对远端真有这笔提交 |
 | worktree 越堆越多 | 已合入或没有改动的在轮询时自动清；没合入的留 7 天，删之前先把未提交的改动存进它的分支。分支和证据不删 |
 
@@ -116,7 +116,7 @@ npm run web
 | 收活 | `get_worker` | 读一路：摘要、汇报、状态、事件、goal，要哪块取哪块 |
 | | `get_worker_diff` | 实际改动，按文件和 hunk 分页 |
 | | `ask_worker` | 旁路问它一句，只读，不动它的线程 |
-| 交付 | `land_worker` | 代提交并 cherry-pick 到集成分支，验收没过就拒 |
+| 交付 | `land_worker` | 合入已验收的改动，识别精确压缩提交及 CRLF 误报。用 `manual_integration` 核对手动或批量合入，不重放也不修改验收结果。 |
 | | `verify_push` | 证明合入的提交已经在远端。只验证，不替你 push |
 | | `cleanup` | 看某个 worktree 为什么还在，或立刻清掉。平时是自动清的 |
 | 批次 | `find_works` | 找回一批活，或按关键字搜历史 |

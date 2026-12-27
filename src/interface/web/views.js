@@ -11,6 +11,7 @@ import { readSessions } from "../../infra/store/sessions.js";
 import { getTask, isPidAlive, readTaskSummaries } from "../../infra/store/tasks.js";
 import { readTaskChanges } from "../../infra/worktree.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
+import { projectQueues } from "./queue-receipts.js";
 
 const NO_SESSION = "none";
 
@@ -136,6 +137,7 @@ function sessionRow(key, tasks, meta = null) {
 
 function queueTaskRow(task) {
   return {
+    ...(task.manual_check ? { non_coding: true } : {}),
     id: task.id,
     status: task.status ?? "pending",
     phase: task.phase ?? task.status ?? "pending",
@@ -152,8 +154,6 @@ function queueTaskRow(task) {
   };
 }
 
-// Wave queues are plain JSON files the dispatcher rewrites as tasks move;
-// reading them is enough to show every task's live phase without touching the store.
 function dispatcherState(path) {
   try {
     const { pid } = JSON.parse(readFileSync(path + ".dispatcher.lock", "utf8"));
@@ -173,17 +173,15 @@ export function readQueuesOverview() {
     try {
       const queue = JSON.parse(readFileSync(path, "utf8"));
       if (!Array.isArray(queue.tasks)) continue;
-      const counts = {};
-      for (const task of queue.tasks) counts[task.status ?? "pending"] = (counts[task.status ?? "pending"] ?? 0) + 1;
+      const mtime = statSync(path).mtimeMs;
       entries.push({
+        queue,
         name: queue.name || basename(file, ".json"),
         file,
-        mtime: statSync(path).mtimeMs,
-        updated_at: new Date(statSync(path).mtimeMs).toISOString(),
-        active_count: (counts.running ?? 0) + (counts.pending ?? 0),
+        mtime,
+        updated_at: new Date(mtime).toISOString(),
         lead_limit: Number.isInteger(queue.maxAwaitingLead) ? queue.maxAwaitingLead : null,
-        dispatcher: queue.maxAwaitingLead != null ? dispatcherState(path) : null,
-        counts,
+        dispatcher: queue.maxAwaitingLead != null || existsSync(path + ".automation") ? dispatcherState(path) : null,
         tasks: queue.tasks.map(queueTaskRow)
       });
     } catch {
@@ -191,8 +189,10 @@ export function readQueuesOverview() {
     }
   }
   entries.sort((a, b) => b.mtime - a.mtime);
-  return entries
-    .filter((entry, index) => index < 6 || entry.active_count > 0 || entry.counts.done > 0)
+  // File visibility follows the plan even if the store is locked during this poll.
+  return projectQueues(entries)
+    .filter((entry, index) => entry.activity || index < 6 ||
+      entries[index].tasks.some(task => ["running", "pending", "done"].includes(task.status)))
     .map(({ mtime: _mtime, ...entry }) => entry);
 }
 

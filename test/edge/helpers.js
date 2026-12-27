@@ -216,7 +216,10 @@ export async function startWebServer(env) {
       return { status: response.status, body, headers: response.headers };
     },
     close: () => {
+      if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+      const exited = new Promise(resolve => child.once("exit", resolve));
       child.kill("SIGTERM");
+      return exited;
     }
   };
 }

@@ -48,6 +48,30 @@ test("only Windows studio FIFO checks defer the full contract to the host", () =
   }
 });
 
+test("overlapping worktrees defer duplicate Cargo gates but retain all host commands on launch and resume", () => {
+  const sharedWorker = { session_id: "s", workspace_kind: "git_worktree", sandbox: "workspace-write",
+    guard_policy: { writableRoots: ["F:\\build\\shared"] } };
+  const command = "cargo test --locked --offline --target-dir F:/build/shared -p server --lib -- audio::";
+  for (const resume of [false, true]) {
+    const opts = { platform: "win32", sharedWorker, resume };
+    for (const entry of [command, {command}]) {
+      const text = buildAcceptanceBlock(["git diff --check", entry], opts);
+      assert.match(text, /pending, not passed/);
+      assert.ok(text.includes(command) && text.includes("git diff --check"));
+      assert.doesNotMatch(text, /AGENT_SUPERVISOR_ACCEPTANCE_CLI|Run that contract/);
+    }
+    for (const worker of [null, {...sharedWorker, session_id: null}, {...sharedWorker, workspace_kind:"scratch"},
+      {...sharedWorker, sandbox:"read-only"}, {...sharedWorker, guard_policy:{writableRoots:["F:\\build"]}}]) {
+      assert.match(buildAcceptanceBlock([command], {...opts, sharedWorker:worker}), /AGENT_SUPERVISOR_ACCEPTANCE_CLI/);
+    }
+    for (const other of ["cargo test", "echo "+command, command.replace("shared","shared2"),
+      command.replace("F:/build/shared","target"), command.replace("test","tree")]) {
+      assert.match(buildAcceptanceBlock([other], opts), /AGENT_SUPERVISOR_ACCEPTANCE_CLI/);
+    }
+    assert.match(buildAcceptanceBlock([command], {...opts, platform:"linux"}), /AGENT_SUPERVISOR_ACCEPTANCE_CLI/);
+  }
+});
+
 test("Git write workers leave commits and post-landing cleanliness to the dispatcher", () => {
   const text = buildGuardPreamble({ sandbox: "workspace-write", workspaceKind: "git_worktree", ownedPaths: ["src"] });
   assert.match(text, /Do not run git add, git commit or git commit --amend/);

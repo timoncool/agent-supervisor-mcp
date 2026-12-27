@@ -1,3 +1,4 @@
+import { claimIdleLocked, releaseLocked } from "./idle-claim.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../../domain/status.js";
 import { readPreflightResult } from "../../domain/worker-preflight.js";
 import { runsDir } from "../paths.js";
@@ -117,6 +118,30 @@ export async function writeTask(task) {
   return runWithRetry(openDb(), () => writeTaskNow(task));
 }
 
+// A liveness scan and event read finish outside the write transaction.
+// Do not let their stale snapshot undo a new host, a cancel, or a verdict.
+export function reconcileIfCurrent(expected, next) {
+  const db = openDb();
+  return runWithRetry(db, () => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db.prepare("SELECT * FROM tasks WHERE id=?").get(expected.id);
+      const live = rowToTask(row, { hydrateGoal: false });
+      const matches = live && expected.id === next.id && next.run_count === expected.run_count &&
+        ["session_id", "run_count", "run_host_pid", "pid", "started_at", "updated_at", "completed_at",
+          "worktree_path", "base_commit", "status", "phase", "exit_code", "cancel_requested_at",
+          "attention_reason", "landed_head", "landed_at"].every(k => live[k] === expected[k]) &&
+        JSON.stringify(live.acceptance_results) === JSON.stringify(expected.acceptance_results);
+      if (matches) writeTaskNow(next);
+      db.exec("COMMIT");
+      return !!matches;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  });
+}
+
 function writeTaskNow(task, { refreshRepo = false, canonicalRemote = undefined } = {}) {
   const placeholders = TASK_COLUMNS.map((name) => `@${name}`).join(", ");
   const updates = TASK_COLUMNS
@@ -203,10 +228,10 @@ export async function upsertTask(task) {
   return task;
 }
 
-export async function getTask(taskId) {
+export async function getTask(taskId, { hydrateGoal = true } = {}) {
   await ensureFilesystem();
   const row = openDb().prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
-  return rowToTask(row);
+  return rowToTask(row, { hydrateGoal });
 }
 
 // Compare and claim under one write lock before rebase or spawning. A claim
@@ -241,24 +266,13 @@ export async function claimTaskRun(taskId, expectedRun) {
 // The same lock a dispatcher takes before it runs a task, for work that needs
 // the task to stay idle without running it (removing its worktree). Null when
 // the task is running, settling, or held by a live dispatcher.
-export async function claimIdleTask(taskId) {
+export async function claimIdleTask(taskId, expected) {
   await ensureFilesystem();
   const connection = openDb();
   return runWithRetry(connection, () => {
     connection.exec("BEGIN IMMEDIATE");
     try {
-      const row = connection.prepare("SELECT * FROM tasks WHERE id=?").get(taskId);
-      const claim = connection.prepare("SELECT * FROM run_claims WHERE task_id=?").get(taskId);
-      const busy = !row || ACTIVE_STATUSES.has(row.status)
-        || (["completed", "failed"].includes(row.status) && row.exit_code == null)
-        || decodeJson(row.acceptance_results, null)?.status === "running"
-        || (claim && isPidAlive(claim.owner_pid));
-      let token = null;
-      if (!busy) {
-        token = randomUUID();
-        connection.prepare("INSERT INTO run_claims VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET token=excluded.token,owner_pid=excluded.owner_pid")
-          .run(taskId, token, process.pid);
-      }
+      const token = claimIdleLocked(connection, taskId, expected);
       connection.exec("COMMIT");
       return token;
     } catch (error) {
@@ -269,7 +283,7 @@ export async function claimIdleTask(taskId) {
 }
 
 export async function releaseTaskRun(taskId, token) {
-  openDb().prepare("DELETE FROM run_claims WHERE task_id=? AND token=?").run(taskId, token);
+  releaseLocked(openDb(), taskId, token);
 }
 
 export async function readObserverCursor(observerId) {

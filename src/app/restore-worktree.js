@@ -1,9 +1,9 @@
-// A cleaned-up worker keeps its branch. When the main thread comes back to it
-// (to resume or land), the worktree is cut again from that branch, with the
-// same setup links, so cleanup never closes the door on unfinished work.
+// Only landed branches may have been retired. Restore their original tip,
+// never the project's newer HEAD or another worker's landing.
+import { retiredHead } from "./land-branch.js";
 import { branchOf } from "../domain/worker-branch.js";
 import "./compose.js";
-import { gitBin, gitSucceeds } from "../infra/git.js";
+import { gitBin, gitSucceeds, runGit } from "../infra/git.js";
 import { runToExit } from "../infra/process.js";
 import { runIdFor } from "../infra/store/db.js";
 import { appendTaskEvent } from "../infra/store/events.js";
@@ -22,7 +22,8 @@ function deliveryStepOf(task) {
 export async function ensureTaskWorktree(task) {
   if (!task.worktree_path || !task.project_root || existsSync(task.worktree_path)) return false;
   const branch = branchOf(task);
-  if (!gitSucceeds(task.project_root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
+  const tip = retiredHead(task);
+  if (!tip && !gitSucceeds(task.project_root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
     const error = new Error(`the worktree of ${task.id} is gone and its branch ${branch} does not exist, so it cannot be restored`);
     error.code = "worktree_unrecoverable";
     throw error;
@@ -30,7 +31,12 @@ export async function ensureTaskWorktree(task) {
   const restored = await withWorktreeCreationLock(task.project_root, async () => {
     if (existsSync(task.worktree_path)) return false;
     await runToExit(gitBin(), ["-C", task.project_root, "worktree", "prune"]).catch(() => {});
-    await runToExit(gitBin(), ["-C", task.project_root, "worktree", "add", task.worktree_path, branch]);
+    const present = tip && gitSucceeds(task.project_root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch]);
+    if (present && runGit(task.project_root, ["rev-parse", "--verify", "refs/heads/" + branch]) !== tip)
+      throw new Error("retired worker branch was recreated at a different commit");
+    const args = tip && !present
+      ? ["-b", branch, task.worktree_path, tip] : [task.worktree_path, branch];
+    await runToExit(gitBin(), ["-C", task.project_root, "worktree", "add", ...args]);
     return true;
   });
   if (!restored) return false;

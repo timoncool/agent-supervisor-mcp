@@ -11,23 +11,26 @@
 // The commands are shell lines written by the main thread, so they run with
 // the supervisor's own privileges, exactly as if the main thread had run
 // them itself. That is the trust model and it is stated in the tool text.
-import { hideChildConsole, runSync, spawnProcess } from "../infra/process.js";
+import { runOne } from "./acceptance-command.js";
+export { acceptanceScript } from "./acceptance-command.js";
 import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
-import { dirname, join, isAbsolute, relative, resolve } from "node:path";
-import { findBinaryPath } from "../infra/bin-resolver.js";
+import { isAbsolute, relative, resolve } from "node:path";
 import { compareFailureBaseline } from "../domain/acceptance-baseline.js";
 import { MAX_ACCEPTANCE_COMMANDS, normalizeAcceptance } from "../domain/acceptance-spec.js";
 import { uiGroups, runUiGroups } from "./ui-checks.js";
+import { sharedCargoTarget } from "../domain/prompt.js";
+import { takeCargoTurn } from "../infra/cargo-turn.js";
+import { withCargoSeat } from "../infra/cargo-seat.js";
+import { buildLanes, runPrepared } from "../infra/cargo-lanes.js";
+import { npmReplicaNeeded, withReplica } from "../infra/npm-replica.js";
+import { incrementalHostTest, refreshSharedCargo } from "../infra/cargo-freshness.js";
 
 export { MAX_ACCEPTANCE_COMMANDS, normalizeAcceptance };
 
 export const DEFAULT_ACCEPTANCE_TIMEOUT_MS = 10 * 60 * 1000;
-const OUTPUT_TAIL_BYTES = 2000;
-const DIAGNOSTIC_WINDOW_BYTES = 64 * 1024;
-const KILL_GRACE_MS = 3000;
+
 const ARTIFACT_ONLY = /^(?:test\s+-[efsd]\s+[^;&|]+|\[\[?\s+-[efsd]\s+[^\]]+\]\]?)$/;
 const TEST_COMMAND = /(?:^|\s)(?:go\s+test|node\s+--test|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|vitest|jest|pytest|python(?:3)?\s+-m\s+pytest|mvn\s+(?:test|verify)|gradle(?:w)?\s+(?:test|check))(?:\s|$)/i;
 const EMPTY_TEST_OUTPUT = /(?:no\s+tests?\s+to\s+run|no\s+test\s+files|\[no\s+test\s+files\]|0\s+tests?\s+(?:found|collected|run))/i;
@@ -60,191 +63,125 @@ async function readCheckEvidence(check, cwd, checkId, baseCommit) {
   }
 }
 
-// A stack trace can push both the failing test and the exception out of the
-// report. Reuse part of the same byte budget, without copying arbitrary logs.
-function failureHeading(buffer) {
-  const lines = stripVTControlCharacters(buffer.toString("utf8")).split(/\r?\n/);
-  let test = "";
-  let error = "";
-  for (const line of lines) {
-    const text = line.trim();
-    if (/^(?:FAIL(?:ED)?\s|❯ .+ > |test .+ \.\.\. FAILED$)/.test(text)) {
-      test = text;
-      error = "";
-    } else if (!error && /^(?:[\w.]*Error:|error\[E\d+\]:|fatal error:|thread .+ panicked at)/.test(text)) {
-      error = text;
-    }
-  }
-  return [test, error].filter(Boolean).map(line => {
-    const bytes = Buffer.from(line);
-    if (bytes.length <= 320) return line;
-    let end = 317;
-    while ((bytes[end] & 0xc0) === 0x80) end--;
-    return bytes.subarray(0, end).toString("utf8") + "…";
-  }).join("\n");
-}
-
-function tail(buffer, failed) {
-  if (buffer.length <= OUTPUT_TAIL_BYTES) return buffer.toString("utf8").trim();
-  let start = buffer.length - OUTPUT_TAIL_BYTES;
-  let prefix = "";
-  if (failed) {
-    const heading = failureHeading(buffer.subarray(-DIAGNOSTIC_WINDOW_BYTES));
-    if (heading && !stripVTControlCharacters(buffer.subarray(start).toString("utf8")).includes(heading)) {
-      prefix = heading + "\n";
-      start += Buffer.byteLength(prefix);
-    }
-  }
-  while (start < buffer.length && (buffer[start] & 0xc0) === 0x80) start += 1;
-  return prefix + "…" + buffer.subarray(start).toString("utf8").trim();
-}
-
-// Kills the command and everything it started. A test runner forks its own
-// processes; killing only the shell would leave them running in the
-// worktree, where the next git read or land would trip over them.
-function killTree(child) {
-  if (!child.pid) return;
-  if (process.platform === "win32") {
+async function executeCheck({ command, target, cwd, options, control, checkEnv, context,
+  refreshed, lane, timeoutMs, waitMs, checkId }) {
+  let localRoots;
+  if (target) {
+    const manifest = /(?:^|\s)--manifest-path(?:=|\s+)([^\s]+)/.exec(command.split(/\s+--\s+/)[0])?.[1] ?? "";
     try {
-      runSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", timeout: 5000, windowsHide: true });
-    } catch {
-      child.kill();
-    }
-    return;
-  }
-  try {
-    process.kill(-child.pid, "SIGTERM");
-  } catch {
-    child.kill("SIGTERM");
-  }
-  setTimeout(() => {
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // already gone
-    }
-  }, KILL_GRACE_MS).unref();
-}
-
-// cmd.exe and the default POSIX sh report only the last pipeline stage. Use one
-// explicit shell contract on every platform, including Windows installations
-// where Git's Bash is not on a GUI client's PATH.
-function resolveBash(env) {
-  if (process.platform !== "win32") {
-    if (existsSync("/bin/bash")) return "/bin/bash";
-    const found = findBinaryPath("bash", { env });
-    if (!found) throw new Error("acceptance requires Bash with pipefail; install Bash or add it to PATH");
-    return found;
-  }
-  const git = findBinaryPath("git", { env });
-  const candidates = git ? [
-    join(dirname(git), "..", "bin", "bash.exe"),
-    join(dirname(git), "..", "usr", "bin", "bash.exe"),
-    join(dirname(git), "bash.exe")
-  ] : [];
-  for (const root of [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs")].filter(Boolean)) {
-    candidates.push(join(root, "Git", "bin", "bash.exe"));
-  }
-  const onPath = findBinaryPath("bash", { env });
-  // Windows' System32/WindowsApps launchers start WSL, which cannot run
-  // the worker's Windows paths and toolchain under the same contract.
-  if (onPath && !/[\\/](?:System32|WindowsApps)[\\/]/i.test(onPath)) candidates.push(onPath);
-  const bash = candidates.find((candidate) => existsSync(candidate));
-  if (!bash) throw new Error("acceptance requires Git for Windows Bash; install Git for Windows or add its bin directory to PATH");
-  return bash;
-}
-
-function spawnAcceptanceShell(cwd, env) {
-  const bash = resolveBash(env);
-  const shellEnv = { ...env };
-  // Non-interactive Bash reads BASH_ENV even with --noprofile/--norc. A
-  // user's startup file must not switch off the acceptance failure flags.
-  delete shellEnv.BASH_ENV;
-  delete shellEnv.ENV;
-  return spawnProcess(bash, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-s"], {
-    cwd,
-    env: shellEnv,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: hideChildConsole,
-    detached: process.platform !== "win32"
-  });
-}
-
-function runOne(command, { cwd, env, timeoutMs, onSpawn }) {
-  return new Promise((resolveRun) => {
-    const startedAt = Date.now();
-    const chunks = [];
-    let total = 0;
-    let child;
-    try {
-      child = spawnAcceptanceShell(cwd, env);
+      if (!refreshed.has(manifest)) refreshed.set(manifest,
+        await refreshSharedCargo(cwd, options.sharedWorker, command, checkEnv, context.integration));
+      localRoots = refreshed.get(manifest);
     } catch (error) {
-      resolveRun({ command, exit_code: null, signal: null, duration_ms: 0, timed_out: false, output_tail: `spawn failed: ${error.message}` });
-      return;
+      // A locked checkout can still contain the previous checkout's binary.
+      // No fallback to that binary when freshness couldn't be established.
+      const why = "cargo_freshness: " + String(error.message).slice(0, 1000);
+      return { command, error: why, output_tail: why, exit_code: null, passed: false };
     }
-    const collect = (chunk) => {
-      // Retain a bounded diagnostic window; only the compact report is saved.
-      chunks.push(chunk);
-      total += chunk.length;
-      while (total - chunks[0].length >= DIAGNOSTIC_WINDOW_BYTES && chunks.length > 1) total -= chunks.shift().length;
+    if (control.isCancelled?.()) {
+      return { command, cancelled: true, exit_code: null };
+    }
+  }
+  const incremental = localRoots && await incrementalHostTest({ target, sessionId: context.sessionId, command, env: checkEnv });
+  if (localRoots && control.isCancelled?.()) {
+    return { command, cancelled: true, exit_code: null };
+  }
+  const activeLane = incremental && lane;
+  const execute = dir => runPrepared(command, activeLane,
+    { ...checkEnv, ...(incremental ? { CARGO_INCREMENTAL: "1" } : {}), AGENT_SUPERVISOR_CHECK_ID: checkId },
+    refreshed, (line, vars) => runOne(line, {
+      cwd: dir, env: vars, timeoutMs,
+      onSpawn: kill => { control.kill = kill; }
+    }), () => control.isCancelled?.());
+  let result;
+  try {
+    result = incremental
+      ? await withCargoSeat({ cwd, worker: options.sharedWorker, target: activeLane || target, integration: context.integration },
+        async (path, stable) => {
+          if (control.isCancelled?.()) return { command, cancelled: true, exit_code: null };
+          const value = await execute(path);
+          if (stable) value.cargo_stable_path = true;
+          return value;
+        })
+      : await execute(cwd);
+  } catch (error) {
+    if (!incremental) throw error;
+    const why = "cargo_seat: " + String(error.message).slice(0, 1000);
+    return { command, error: why, output_tail: why, exit_code: null, passed: false };
+  } finally { control.kill = null; }
+  if (localRoots) {
+    result.cargo_local_roots = localRoots;
+    result.cargo_wait_ms = waitMs;
+    if (incremental) result.cargo_incremental = true;
+  }
+  return result;
+}
+
+// A short, explicitly targeted JS suite can separate two filters on the
+// same Rust executable. Dropping the lease then costs another full relink
+// AND a second trip through the shared queue. Never hold through a slow
+// suite, an arbitrary shell command or a switch to a different target.
+const SHORT_FRONTEND_SUITE = /^npm(?:\.cmd)? --prefix frontend test -- --pool=threads(?: tests\/(?:[\w-]+\/)*[\w.-]+\.test\.[jt]sx?)+$/;
+const BRIDGE_MS = 5000;
+export function* hostChecks(checks, worker, control, platform = process.platform, acquire = takeCargoTurn, context) {
+  let current, release;
+  try {
+    const drop = () => {
+      current = undefined;
+      const end = release;
+      release = undefined;
+      end?.();
     };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
-    child.stdout.on("error", () => {});
-    child.stderr.on("error", () => {});
-    let timedOut = false;
-    let killed = false;
-    let spawnError = null;
-    let spawned = false;
-    const timer = setTimeout(() => {
-      if (killed) return;
-      timedOut = true;
-      killTree(child);
-    }, timeoutMs);
-    timer.unref();
-    const kill = () => {
-      killed = true;
-      if (spawned) killTree(child);
-    };
-    let finished = false;
-    const finish = (code, signal) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      resolveRun({
-        command,
-        exit_code: code,
-        signal: signal ?? null,
-        duration_ms: Date.now() - startedAt,
-        timed_out: timedOut,
-        cancelled: killed && !timedOut,
-        output_tail: spawnError ? `spawn failed: ${spawnError.message}` : tail(Buffer.concat(chunks), code !== 0)
-      });
-    };
-    child.on("error", (error) => {
-      spawnError = error;
-      finish(null, null);
-    });
-    child.on("close", (code, signal) => finish(code, signal));
-    child.stdin.on("error", () => {});
-    child.once("spawn", () => {
-      spawned = true;
-      // The shell cannot create pipeline children until this process has
-      // registered cancellation. An immediate cancel closes its script input
-      // without ever launching the command, avoiding taskkill's startup race.
-      if (killed) child.stdin.end();
-      else child.stdin.end(`${command}\n`);
-    });
-    // Register close/error handlers before exposing cancellation. Cancelling
-    // before spawn is observed is remembered and applied at the spawn event.
-    onSpawn?.(kill);
-  });
+    for (const [i, check] of checks.entries()) {
+      const target = platform === "win32" && worker ? sharedCargoTarget(check, worker) : undefined;
+      if (!target && current && release && i + 1 < checks.length &&
+          SHORT_FRONTEND_SUITE.test(typeof check === "string" ? check : check.command) &&
+          sharedCargoTarget(checks[i + 1], worker) === current) {
+        const timer = setTimeout(drop, BRIDGE_MS);
+        timer.unref();
+        try { yield { check }; } finally { clearTimeout(timer); }
+        continue;
+      }
+      if (target !== current) {
+        drop();
+        current = target;
+        if (target) {
+          let cancelled = false;
+          control.kill = () => { cancelled = true; };
+          const wait = Promise.resolve(acquire(target, () => cancelled || control.isCancelled?.(), undefined, context)).then(end => {
+            release = end;
+            control.kill = null;
+            return cancelled;
+          });
+          yield { check, wait, target };
+          continue;
+        }
+      }
+      yield { check, target };
+    }
+  } finally {
+    release?.();
+  }
 }
 
 // Runs every command in order and returns the verdict. `control.kill` is
 // filled in so a cancel can stop the command that is running; `control.isCancelled`
 // is consulted between commands.
 export async function runAcceptance(commands, options = {}) {
+  if (npmReplicaNeeded(normalizeAcceptance(commands) ?? [], options)) {
+    return withReplica(options, () => runHostCommands(commands, options));
+  }
+  return runHostCommands(commands, options);
+}
+
+function runHostCommands(commands, options) {
+  if (process.platform === "win32" && options.batchTask && options.sharedWorker && !options.integration) {
+    return import("./cargo-batch.js").then(({ runCargoBatch }) => runCargoBatch(commands, options, runCommands));
+  }
+  return runCommands(commands, options);
+}
+
+async function runCommands(commands, options, lease) {
   if (options.uiParallel ?? ((options.env ?? process.env).SUPERVISOR_UI_CHECKS === "parallel")) {
     const groups = uiGroups(commands);
     if (groups) return runUiGroups(commands, groups, options, runAcceptance);
@@ -264,22 +201,41 @@ export async function runAcceptance(commands, options = {}) {
     AGENT_SUPERVISOR_BASE_COMMIT: baseCommit ?? "",
     AGENT_SUPERVISOR_RUN: run == null ? "" : String(run)
   };
-  for (const check of normalizeAcceptance(commands) ?? []) {
+  // Preserve synchronous installation of control.kill on the normal path.
+  const context = { taskId, run, integration: options.integration === true, sessionId: options.sharedWorker?.session_id };
+  const refreshed = lease?.refreshed ?? new Map();
+  let granted = false, lane, admission;
+  const list = normalizeAcceptance(commands) ?? [];
+  const acquire = (target, cancelled, dir, details) => {
+    if (!granted && lease && lease.target === target) {
+      granted = true;
+      admission = lease.release;
+      lane = lease.lane ?? lease.release.lane;
+      return lease.release;
+    }
+    const lanes = buildLanes(list, options.sharedWorker, target, env);
+    return takeCargoTurn(target, cancelled, dir, { ...details, lanes }).then(release => {
+      admission = release;
+      lane = release.lane;
+      return release;
+    });
+  };
+  for (const { check, wait, target } of hostChecks(list, options.sharedWorker, control,
+    process.platform, acquire, context)) {
     const command = typeof check === "string" ? check : check.command;
-    if (control.isCancelled?.()) {
+    const queuedAt = wait ? Date.now() : undefined;
+    if ((wait && await wait) || control.isCancelled?.()) {
       return { status: "cancelled", passed: null, run, started_at: startedAt, finished_at: new Date().toISOString(), checks };
     }
+    const waitMs = wait ? Date.now() - queuedAt + (checks.length ? 0 : lease?.wait ?? 0) : 0;
+    if (wait && !(granted && lease?.refreshed && !checks.length)) refreshed.clear();
     const checkId = randomUUID();
-    const result = await runOne(command, {
-      cwd,
-      env: { ...checkEnv, AGENT_SUPERVISOR_CHECK_ID: checkId },
-      timeoutMs,
-      onSpawn: (kill) => {
-        control.kill = kill;
-      }
-    });
-    control.kill = null;
-    result.empty_test_run = isTestCommand(command) && EMPTY_TEST_OUTPUT.test(result.output_tail ?? "");
+    const result = await executeCheck({ command, target, cwd, options, control, checkEnv, context,
+      refreshed, lane, timeoutMs, waitMs, checkId });
+    if (wait && admission?.fallback) result.cargo_scheduler_fallback = admission.fallback;
+    if (wait && admission?.busyRetries) result.cargo_busy_retries = admission.busyRetries;
+    result.empty_test_run = result.cargo_tests_passed === 0 ||
+      (isTestCommand(command) && EMPTY_TEST_OUTPUT.test(result.output_tail ?? ""));
     result.passed = result.exit_code === 0 && !result.timed_out && !result.cancelled && !result.empty_test_run;
     if (typeof check !== "string" && result.passed) Object.assign(result, await readCheckEvidence(check, cwd, checkId, baseCommit));
     checks.push(result);

@@ -257,15 +257,16 @@ export const resumeCodexWorkerOp = {
   input: z.object({
       task_id: z.string().min(1),
       prompt: z.string().min(1),
+      expectedRun: z.number().int().positive().optional(),
       rebaseOnto: z.string().min(1).optional(),
       context: z.array(z.object({ path: z.string().min(1), sha256: z.string().regex(/^[a-f0-9]{64}$/).optional() })).max(20).optional(),
       // Replaces the stored acceptance commands for this and later runs; an
       // empty list clears them. Left out, the stored commands stay.
       acceptance: acceptanceInput.optional()
     }),
-  handler: async ({ task_id, prompt, rebaseOnto, acceptance, context }) => {
+  handler: async ({ task_id, prompt, expectedRun, rebaseOnto, acceptance, context }) => {
     try {
-      const record = await resumeCodexWorker({ taskId: task_id, prompt, rebaseOnto: rebaseOnto ?? null, acceptance, context });
+      const record = await resumeCodexWorker({ taskId: task_id, prompt, expectedRun, rebaseOnto: rebaseOnto ?? null, acceptance, context });
       return textResult({ ...receipt(record), rebase: record.rebase ?? null, base_behind: baseBehind(record.project_root, record.base_commit) });
     } catch (error) {
       return errorResult(error);

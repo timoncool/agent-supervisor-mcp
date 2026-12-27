@@ -3,7 +3,9 @@
 // put the edits back. Any failure leaves the worktree as it was.
 import { resolveWorktreeBase, worktreeRef } from "../infra/worktree.js";
 import { git, gitTail, lines } from "./landing.js";
-import { existsSync, rmSync } from "node:fs";
+import { runGit } from "../infra/git.js";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 function conflictFiles(cwd) {
@@ -14,13 +16,10 @@ function conflictFiles(cwd) {
   }
 }
 
-function stashRef(cwd) {
-  try {
-    return git(cwd, ["rev-parse", "-q", "--verify", "refs/stash"]).trim() || null;
-  } catch {
-    return null;
-  }
-}
+// refs/stash is shared by *all* linked worktrees. Even an immediate pop can
+// apply a sibling's changes. Pin a normal two-parent stash object privately
+// and address it by its immutable object ID on both success and rollback.
+const draftRef = "refs/worktree/supervisor-rebase";
 
 function operationInProgress(cwd) {
   for (const marker of ["rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "MERGE_HEAD"]) {
@@ -55,27 +54,23 @@ function operationInProgress(cwd) {
 // the branch's history, { ok: true, base_commit: onto, head, replayed,
 // stashed } after a real rebase, or { error, reason, files?, git?,
 // base_commit, head } with nothing changed.
-// A pop that fails has already written the stash's untracked files back
-// into the worktree, and reset --hard does not touch untracked files, so
-// the next pop would stop on "already exists". Those files are the
-// stash's third parent; they are removed before the pop that restores
-// them for good.
-function removeStashedUntracked(cwd) {
-  let paths;
-  try {
-    paths = lines(git(cwd, ["ls-tree", "-r", "--name-only", "refs/stash^3"]));
-  } catch {
-    return; // the stash carries no untracked files
+function applyDraft(cwd, draft, rollback) {
+  git(cwd, ["stash", "apply", "-q", draft.oid]);
+  if (rollback) {
+    git(cwd, ["read-tree", draft.index]);
+  } else if (draft.untracked.length) {
+    git(cwd, ["--literal-pathspecs", "restore", "--staged", "--pathspec-from-file=-", "--pathspec-file-nul"],
+      { input: draft.untracked });
   }
-  for (const path of paths) rmSync(join(cwd, path), { force: true });
+  // A cleanup failure must not cause another reset after a successful apply.
+  try { git(cwd, ["update-ref", "-d", draftRef, draft.oid]); } catch { /* retain the recovery ref */ }
 }
 
 // Null when the stash is back (or there was none), otherwise git's complaint.
 function restoreStash(cwd, stashed) {
   if (!stashed) return null;
   try {
-    removeStashedUntracked(cwd);
-    git(cwd, ["stash", "pop", "-q"]);
+    applyDraft(cwd, stashed, true);
     return null;
   } catch (error) {
     return gitTail(error);
@@ -98,6 +93,9 @@ function rebaseStart(task, ontoCommit) {
   let head;
   try {
     head = git(cwd, ["rev-parse", "HEAD"]).trim();
+    if (git(cwd, ["for-each-ref", "--format=%(objectname)", draftRef]).trim()) {
+      return { error: "rebase_in_progress", reason: `Unresolved private draft in ${draftRef} at ${cwd}; recover it before resuming`, base_commit: base, head };
+    }
   } catch (error) {
     return { error: "no_worktree", reason: `${cwd} has no resolvable HEAD: ${gitTail(error)}`, base_commit: base };
   }
@@ -126,14 +124,32 @@ function splitByPatch(cwd, base, ontoCommit, head) {
 }
 
 function stashEdits(cwd, base, head) {
-  const stashBefore = stashRef(cwd);
+  let dir;
   try {
-    git(cwd, ["stash", "push", "--include-untracked", "-q", "-m", "agent-supervisor: rebase"]);
+    const index = git(cwd, ["write-tree"]).trim();
+    const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"],
+      { encoding: "buffer", maxBuffer: 16 << 20 });
+    dir = mkdtempSync(join(tmpdir(), "supervisor-rebase-"));
+    const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
+    const local = args => runGit(cwd, args, { env });
+    local(["read-tree", index]);
+    local(["add", "-A"]);
+    const tree = local(["write-tree"]);
+    if (tree === git(cwd, ["rev-parse", head + "^{tree}"]).trim() && tree === index) return { stashed:false };
+    const staged = git(cwd, ["commit-tree", index, "-p", head, "-m", "supervisor: worker index"]).trim();
+    const oid = git(cwd, ["commit-tree", tree, "-p", head, "-p", staged, "-m", "supervisor: worker draft"]).trim();
+    git(cwd, ["update-ref", draftRef, oid, "0".repeat(oid.length)]);
+    // Only remove files captured in this worktree. Unlike a clean, a
+    // two-tree checkout checks for edits made since the private snapshot.
+    local(["read-tree", "-m", "-u", tree, head]);
+    return { stashed: { oid, index, untracked } };
   } catch (error) {
     return { error: "rebase_failed", reason: `could not stash the worker's uncommitted edits: ${gitTail(error)}`, git: gitTail(error), base_commit: base, head };
+  } finally {
+    if (dir) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch { /* disposable private index */ }
+    }
   }
-  // "No local changes to save" also exits 0, so the stash ref decides.
-  return { stashed: stashRef(cwd) !== stashBefore };
 }
 
 // Rebase --onto can replay a patch previously cherry-picked to main and
@@ -155,8 +171,8 @@ function replayPending({ cwd, base, head }, ontoCommit, pending, stashed) {
     return {
       error: files.length > 0 ? "rebase_conflict" : "rebase_failed",
       reason: files.length > 0
-        ? `replaying the worker's commits onto ${ontoCommit.slice(0, 12)} hit a conflict; the worktree is back as it was${popError ? " (but its stash could not be restored: run git stash pop there)" : ""}`
-        : `the rebase failed; the worktree is back as it was${popError ? " (but its stash could not be restored: run git stash pop there)" : ""}`,
+        ? `replaying the worker's commits onto ${ontoCommit.slice(0, 12)} hit a conflict; the worktree is back as it was${popError ? " (but its stash could not be restored: recover refs/worktree/supervisor-rebase in this worktree)" : ""}`
+        : `the rebase failed; the worktree is back as it was${popError ? " (but its stash could not be restored: recover refs/worktree/supervisor-rebase in this worktree)" : ""}`,
       files,
       git: gitTail(error),
       base_commit: base,
@@ -167,9 +183,9 @@ function replayPending({ cwd, base, head }, ontoCommit, pending, stashed) {
 
 // The replay succeeded; put the uncommitted edits back. If they do not fit the
 // new base, go back to the old base, where the same stash pops clean.
-function popOntoNewBase({ cwd, base, head }, ontoCommit) {
+function popOntoNewBase({ cwd, base, head }, ontoCommit, draft) {
   try {
-    git(cwd, ["stash", "pop", "-q"]);
+    applyDraft(cwd, draft, false);
     return null;
   } catch (error) {
     const files = conflictFiles(cwd);
@@ -179,10 +195,10 @@ function popOntoNewBase({ cwd, base, head }, ontoCommit) {
     } catch {
       // fall through; the stash is still there
     }
-    const popError = restoreStash(cwd, true);
+    const popError = restoreStash(cwd, draft);
     return {
       error: "stash_conflict",
-      reason: `the worker's uncommitted edits conflict with ${ontoCommit.slice(0, 12)}; the worktree is back as it was${popError ? " (but its stash could not be restored: run git stash pop there)" : ""}. Commit them first (land_worker with commit_message) so the conflict is in a commit that can be resolved, or redispatch from the new commit with workspace.base_ref`,
+      reason: `the worker's uncommitted edits conflict with ${ontoCommit.slice(0, 12)}; the worktree is back as it was${popError ? " (but its stash could not be restored: recover refs/worktree/supervisor-rebase in this worktree)" : ""}. Commit them first (land_worker with commit_message) so the conflict is in a commit that can be resolved, or redispatch from the new commit with workspace.base_ref`,
       files,
       git: tail,
       base_commit: base,
@@ -210,7 +226,7 @@ export function rebaseWorktree(task, ontoCommit) {
   } catch {
     // reported as 0
   }
-  const stashConflict = stashed ? popOntoNewBase(start, ontoCommit) : null;
+  const stashConflict = stashed ? popOntoNewBase(start, ontoCommit, stashed) : null;
   if (stashConflict) return stashConflict;
-  return { ok: true, base_commit: ontoCommit, head: newHead, previous_head: head, replayed, already_landed: split.alreadyLanded, stashed };
+  return { ok: true, base_commit: ontoCommit, head: newHead, previous_head: head, replayed, already_landed: split.alreadyLanded, stashed: !!stashed };
 }

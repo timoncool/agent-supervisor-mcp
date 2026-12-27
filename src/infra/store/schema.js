@@ -135,11 +135,21 @@ export const TASK_EVENTS_DDL = `
     );
   `;
 
-export const TASK_EVENTS_INDEX_DDL =
-  "CREATE INDEX IF NOT EXISTS idx_task_events_task_seq ON task_events(task_id, seq);";
+// The dispatcher observes receipts, not the very large command transcripts.
+// Keep these OR terms aligned with the exact predicates in the owner and
+// board: SQLite can use a partial index when it can prove the WHERE term.
+// Older read-only stores and arbitrary history queries need no new schema.
+export const TASK_EVENTS_INDEX_DDL = `
+  CREATE INDEX IF NOT EXISTS idx_task_events_task_seq ON task_events(task_id, seq);
+  CREATE INDEX IF NOT EXISTS idx_task_events_flow ON task_events(task_id, event_type, run_id, seq)
+  WHERE event_type IN ('supervisor.acceptance','supervisor.integration_tested','supervisor.landed','lead.escalated','lead.rework','lead.hold','lead.rejected','lead.review_ok','lead.note')
+     OR event_type IN ('supervisor.acceptance','supervisor.started','supervisor.resumed','supervisor.cancelled','supervisor.failed','supervisor.completed','supervisor.lost')
+     OR event_type = 'supervisor.branch_removed'
+     OR event_type IN ('supervisor.landed','lead.rework','lead.review_ok','lead.note');`;
 
 export const TASKS_SESSION_INDEX_DDL =
-  "CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);";
+  "CREATE INDEX IF NOT EXISTS idx_tasks_session ON tasks(session_id);" +
+  "CREATE INDEX IF NOT EXISTS idx_tasks_project_root ON tasks(project_root);";
 
 export const CONTROL_DDL = `
     CREATE TABLE IF NOT EXISTS repos (
