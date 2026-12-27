@@ -1379,6 +1379,38 @@ test("a bound prerequisite needs no magic wording and does not treat a host comm
   assert.equal(linkedBlocker(task,job,queue,{...row,base_commit:head},links),undefined);
 });
 
+test("retry refused private drafts once only against the exact supplied prerequisite",t=>{
+  const {task,policy}=fixture(t);
+  const old={...startAttempt(task,null,policy),phase:"escalated",failed_stage:"repair",
+    errors:policy.retries,issue:"fix",blocker:"caller",return_conflict:true,supplied_input:{head:"a".repeat(40)},
+    reason:"rebase_conflict\nreplaying the worker's commits onto aaaaaaaaaaaa hit a conflict; the worktree is back as it was\napi.ts"};
+  const next=startAttempt(task,old,policy);
+  assert.equal(next.phase,"repair");assert.equal(next.errors,policy.retries-1);
+  assert.equal(next.recovered_draft.reason,old.reason);
+  for(const change of [{recovered_draft:next.recovered_draft},{phase:"held"},{supplied_input:null},
+    {supplied_input:{head:"f".repeat(40)}},{reason:old.reason.replace("was","was (stash could not be restored)")}]){
+    const state={...old,...change};
+    assert.equal(startAttempt(task,state,policy),state);
+  }
+});
+
+test("only verified integration conflicts can retry the new draft mechanism once",t=>{
+  const {task,policy}=fixture(t);
+  task.base_commit="a".repeat(40);
+  const old={...startAttempt(task,null,policy),phase:"escalated",failed_stage:"repair",
+    errors:policy.retries,issue:"integration_conflict\n"+"c".repeat(40)+"\npaths",conflict:true,return_conflict:true,
+    reviewed:{run:task.run,base:task.base_commit,head:"b".repeat(40),tree:"d".repeat(40),report_sha256:"a".repeat(64)},
+    reason:"rebase_conflict\nreplaying the worker's commits onto aaaaaaaaaaaa hit a conflict; the worktree is back as it was\napi.ts"};
+  const next=startAttempt(task,old,policy);
+  assert.equal(next.phase,"repair");assert.equal(next.issue,old.issue);
+  for(const change of [{recovered_draft:next.recovered_draft},{conflict:false},{issue:"unknown"},
+    {reviewed:{...old.reviewed,run:task.run+1}},{reviewed:{...old.reviewed,base:"f".repeat(40)}},
+    {reviewed:{...old.reviewed,report_sha256:null}},{reason:old.reason+"\nother"}]){
+    const state={...old,...change};
+    assert.equal(startAttempt(task,state,policy),state);
+  }
+});
+
 test("migrate exhausted replay failures once without dropping the original issue",t=>{
   const {task,policy}=fixture(t);
   const old={...startAttempt(task,null,policy),phase:"escalated",failed_stage:"repair",

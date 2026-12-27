@@ -15,10 +15,20 @@ export function failedHostReceipt(row,check) {
     event.task_id!==row.id || event.run_id!==run.id || !row.acceptance_results ||
     !check?.configured || check.run!==row.run_count || !Array.isArray(check.commands) || !check.commands.length)return false;
   const stored=parse(row.acceptance_results);
-  return stored?.run===row.run_count && ["passed","failed"].includes(stored.status) &&
-    stored.passed===(stored.status==="passed") && check.status===stored.status && check.passed===stored.passed &&
-    Array.isArray(stored.checks) && equal(check.checks,stored.checks) &&
-    equal(stored.checks.map(c=>c?.command),check.commands) && equal(parse(row.acceptance),check.commands) &&
+  if(!Array.isArray(stored?.checks) || !equal(check.checks,stored.checks))return false;
+  // A fail-fast host records only the commands it actually ran. Never
+  // require a tail that cannot exist or count that prefix as a pass.
+  const ran=stored.checks.length;
+  const success=stored.status==="passed" && stored.passed===true && ran===check.commands.length;
+  const last=stored.checks.at(-1);
+  const finished=c=>!c.signal && !c.timed_out && !c.cancelled;
+  const failure=stored.status==="failed" && stored.passed===false && ran>0 && ran<=check.commands.length &&
+    last?.passed===false && (ran===check.commands.length ||
+      Number.isInteger(last.exit_code) && last.exit_code!==0 && finished(last) &&
+      stored.checks.slice(0,-1).every(c=>c?.passed===true && c.exit_code===0 && finished(c)));
+  return (success || failure) && stored.run===row.run_count &&
+    check.status===stored.status && check.passed===stored.passed &&
+    equal(stored.checks.map(c=>c?.command),check.commands.slice(0,ran)) && equal(parse(row.acceptance),check.commands) &&
     event.stamp===digest(JSON.stringify({type:"supervisor.acceptance",...stored}));
 }
 
@@ -53,8 +63,10 @@ export function detachedReservation(task) {
   // instead of requiring a nonexistent landing from an unrelated consumer.
   // A changed base cannot turn an empty delivery into a publisher either.
   // Stale results remain ineligible for acceptance or explicit dependencies.
+  // A retained failing regression can itself require the new producer.
+  // This is not a successful delivery; still require the matching SQL receipt below.
   if(result.error==="no_work")return check?.run===task.run &&
-    check.status==="passed" && check.passed===true &&
+    (check.status==="passed" && check.passed===true || check.status==="failed" && check.passed===false) &&
     (check.stale===undefined || typeof check.stale==="boolean");
   if(result.error==="acceptance_failed")return check?.run===task.run &&
     ["failed","interrupted","cancelled"].includes(check.status) && check.passed!==true;
@@ -86,6 +98,12 @@ export function closedRepair(task,row) {
     if(!["no_delivery","acceptance_failed","no_work","two_stall","invalid_report"].includes(error) ||
        row.acceptance_event_count!==1 || !row.acceptance_results)return false;
     const checks=parse(row.acceptance_results);
+    if(error==="no_work"){
+      const receipt=task.result.acceptance;
+      return row.exit_code===0 && checks?.run===task.run && receipt?.run===task.run &&
+        checks.status===receipt.status && checks.passed===receipt.passed &&
+        (checks.status==="passed" && checks.passed===true || checks.status==="failed" && checks.passed===false);
+    }
     return checks.run===task.run && (error==="acceptance_failed" ?
       ["failed","interrupted","cancelled"].includes(checks.status) && checks.passed!==true :
       row.exit_code===0 && checks.status==="passed" && checks.passed===true);

@@ -122,12 +122,13 @@ test("passed stale host is a checkout reservation, not an implicit landed depend
   a.resources=b.resources=["accelerator"];
   assert(collision({}));
   delete a.resources; delete b.resources;
-  for(const scenario of ["worker_timed_out","worker_failed","acceptance_failed","no_work","stale_no_work"]){
-    const error=scenario==="stale_no_work"?"no_work":scenario;
+  for(const scenario of ["worker_timed_out","worker_failed","acceptance_failed","no_work","stale_no_work","red_no_work"]){
+    const red=scenario==="red_no_work";
+    const error=red || scenario==="stale_no_work"?"no_work":scenario;
     const empty=error==="no_work";
     const tested=empty || error==="acceptance_failed";
     const status=tested?"completed":error==="worker_failed"?"failed":"timed_out";
-    const checks=empty?{run:2,status:"passed",passed:true,stale:scenario==="stale_no_work"}:
+    const checks=red?{run:2,status:"failed",passed:false}:empty?{run:2,status:"passed",passed:true,stale:scenario==="stale_no_work"}:
       tested?{run:2,status:"failed",passed:false,stale:true}:{run:null,status:null,passed:null};
     Object.assign(a,{status:"blocked",error});
     Object.assign(a.result,{error,acceptance:checks});
@@ -154,9 +155,10 @@ test("passed stale host is a checkout reservation, not an implicit landed depend
       {error:"hold"},{result:{...a.result,acceptance:empty?{...checks,run:3}:{status:"passed",run:2,passed:true}}}])
       assert.equal(detachedReservation({...a,...bad}),false);
     if(empty){
-      for(const change of [{passed:false},{status:"failed"},{stale:"unknown"}])
+      for(const change of [{passed:!checks.passed},{status:red?"passed":"failed"},{stale:"unknown"}])
         assert(!detachedReservation({...a,result:{...a.result,acceptance:{...checks,...change}}}));
-      for(const delta of [{exit_code:1},{acceptance_results:null},{acceptance_results:JSON.stringify({...checks,passed:false})}])
+      for(const delta of [{exit_code:1},{acceptance_results:null},{acceptance_results:JSON.stringify({...checks,passed:!checks.passed})},
+          {acceptance_results:JSON.stringify({...checks,status:red?"passed":"failed",passed:red})}])
         assert(blocked(delta));
     }
   }

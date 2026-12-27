@@ -33,6 +33,22 @@ export function startAttempt(task,prior,policy) {
     if(prior.phase==="escalated" && prior.failed_stage==="repair" && !prior.return_conflict &&
        prior.errors>=policy.retries && prior.issue && /^rebase_conflict\n/.test(prior.reason??""))
       return {...prior,phase:"repair",after:0,errors:0,return_conflict:true};
+    // The first draft implementation only supported clean tracked changes.
+    // Allow one more host operation when either the prerequisite or the
+    // actual reviewed integration conflict can still be identified.
+    const input=prior.supplied_input;
+    const refused=/^rebase_conflict\nreplaying the worker's commits onto ([a-f0-9]{12}) hit a conflict; the worktree is back as it was\n[^\n]+$/.exec(prior.reason??"");
+    const reviewed=prior.reviewed;
+    const knownSource=input ? prior.blocker && /^[a-f0-9]{40}$/.test(input.head??"") &&
+      input.head.slice(0,12)===refused?.[1] :
+      prior.conflict===true && /^integration_conflict\n[a-f0-9]{40}\n/.test(prior.issue??"") &&
+      reviewed?.run===run && reviewed.base===task.base_commit &&
+      [reviewed.base,reviewed.head,reviewed.tree].every(value=>/^[a-f0-9]{40}$/.test(value)) &&
+      /^[a-f0-9]{64}$/.test(reviewed.report_sha256);
+    if(prior.phase==="escalated" && prior.failed_stage==="repair" && prior.return_conflict===true &&
+       !prior.recovered_draft && prior.errors>=policy.retries && prior.issue && refused && knownSource)
+      return {...prior,phase:"repair",after:0,errors:policy.retries-1,
+        recovered_draft:{reason:prior.reason,errors:prior.errors,at:prior.updated_at}};
     if(prior.phase==="escalated" && prior.returns>=policy.retries && !prior.errors &&
        prior.reason && prior.reason!=="explicit_hold" && !prior.diagnoses)
       return {...prior,phase:"diagnose",issue:prior.issue??prior.reason,after:0};

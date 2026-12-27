@@ -208,10 +208,11 @@ function popOntoNewBase({ cwd, base, head }, ontoCommit, draft) {
 }
 
 // This is an opt-in return to the same author, not a merge or an approval.
-// Only handle clean, committed edits to existing owned, ordinary text files.
+// Use the private snapshot for unstaged edits. New owned regular files
+// may accompany an ordinary text conflict only if their blobs are intact.
 // A private safety ref survives process failure. Never create a commit with
 // conflict markers and never apply a patch to the integration branch.
-function conflictDraft(task, start, target) {
+function conflictDraft(task, start, target, source = start.head) {
   const { cwd, base, head } = start;
   const read = args => git(cwd, args).trim();
   const branch = "refs/heads/worker/" + task.id;
@@ -224,7 +225,7 @@ function conflictDraft(task, start, target) {
   const owned = new Set(task.owned_paths.map(p => relative(task.project_root, resolve(task.project_root, p)).replaceAll("\\", "/")));
   let parts;
   try {
-    git(cwd, ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", target, head]);
+    git(cwd, ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", target, source]);
     return null; // normal replay is still the default
   } catch (failure) {
     if (failure.status !== 1 || failure.signal || !failure.stdout) return null;
@@ -236,23 +237,24 @@ function conflictDraft(task, start, target) {
   const files = (a, b) => {
     const items = edits(a, b);
     if (items.pop() !== "" || !items.length || items.length % 2) return null;
-    const names = new Set();
+    const names = new Map();
     for (let i = 0; i < items.length; i += 2) {
-      if (!/^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/.test(items[i]) || !owned.has(items[i + 1])) return null;
-      names.add(items[i + 1]);
+      const add = /^:000000 100644 0+ ([0-9a-f]+) A$/.exec(items[i]);
+      if ((!add && !/^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/.test(items[i])) || !owned.has(items[i + 1])) return null;
+      names.set(items[i + 1], add?.[1] ?? null);
     }
     return names;
   };
-  const original = files(base, head), draft = files(target, tree);
-  if (!original || !draft || [...draft].some(path => !original.has(path))) return null;
+  const original = files(base, source), draft = files(target, tree);
+  if (!original || !draft || [...draft].some(([path,blob]) => original.get(path)!==blob)) return null;
   for (const path of parts) {
-    if (!draft.has(path)) return null;
+    if (draft.get(path)!==null) return null;
     const bytes = git(cwd, ["cat-file", "blob", tree + ":" + path], { encoding: "buffer", maxBuffer: 16 << 20 });
-    if (bytes.includes(0) || !bytes.includes("<<<<<<< " + target) || !bytes.includes(">>>>>>> " + head)) return null;
+    if (bytes.includes(0) || !bytes.includes("<<<<<<< " + target) || !bytes.includes(">>>>>>> " + source)) return null;
   }
-  const backup = "refs/worktree/supervisor-return/" + head;
-  if (read(["for-each-ref", "--format=%(objectname)", backup]) !== head)
-    git(cwd, ["update-ref", backup, head, "0".repeat(head.length)]);
+  const backup = "refs/worktree/supervisor-return/" + source;
+  if (read(["for-each-ref", "--format=%(objectname)", backup]) !== source)
+    git(cwd, ["update-ref", backup, source, "0".repeat(source.length)]);
   if (!clean()) throw new Error("worker changed before conflict return");
   // A two-tree checkout refuses intervening local edits. CAS the branch only
   // after a successful checkout. Restore the previous index on any failure.
@@ -286,6 +288,28 @@ export function rebaseWorktree(task, ontoCommit, { returnConflict = false } = {}
   const stash = stashEdits(cwd, base, head);
   if (stash.error) return stash;
   const { stashed } = stash;
+  if (returnConflict && stashed && !stashed.untracked.length) {
+    try {
+      // The snapshot checkout updated a temporary index, not the stat cache
+      // of the worker index (notably on a CRLF checkout).
+      const unstaged = stashed.index === git(cwd, ["rev-parse", head + "^{tree}"]).trim();
+      if (unstaged) {
+        if (git(cwd, ["write-tree"]).trim() !== stashed.index ||
+            git(cwd, ["rev-parse", "HEAD"]).trim() !== head)
+          return { error: "rebase_failed", reason: "worker moved after private snapshot; recover " + draftRef, base_commit: base, head };
+        git(cwd, ["read-tree", stashed.index]);
+      }
+      const draft = unstaged && conflictDraft(task, start, ontoCommit, stashed.oid);
+      if (draft) {
+        // The private return ref now protects both the draft and its parent.
+        try { git(cwd, ["update-ref", "-d", draftRef, stashed.oid]); } catch { /* keep both refs */ }
+        return draft;
+      }
+    } catch (error) {
+      const restored = restoreStash(cwd, stashed);
+      return { error: "rebase_failed", reason: gitTail(error), restore_error: restored, base_commit: base, head };
+    }
+  }
 
   const failed = replayPending(start, ontoCommit, split.pending, stashed);
   if (failed) return failed;

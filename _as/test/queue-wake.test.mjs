@@ -2844,3 +2844,39 @@ test("late host success quarantines a failed turn without authorizing retries, a
     assert.throws(()=>blockedTerminal(task,row,{...reply,acceptance:{...reply.acceptance,...change}},()=>true),/attempt_unverified/);
   for(const pid of [111,112])assert.throws(()=>blockedTerminal(task,row,reply,p=>p!==pid),/attempt_unverified/);
 });
+
+test("a failed author and a fail-fast host leave one isolated reservation, never a retry or green result",async()=>{
+  const {blockedTerminal}=await import("../queue-owner.mjs");
+  const {closedRepair,detachedReservation}=await import("../queue-isolation.mjs");
+  const {managedAttempt}=await import("../queue-cycle-task.mjs");
+  const {digest}=await import("../queue-wake.mjs");
+  const {task,row,reply}=closedWorker();
+  const commands=["first","next","last"];
+  task.acceptance={commands};
+  Object.assign(row,{status:"failed",exit_code:1,pid:111,run_host_pid:112,acceptance:JSON.stringify(commands)});
+  row.current_run.run_status="failed";
+  Object.assign(reply,{task_id:row.id,status:"failed",worktree_path:row.worktree_path,exit_code:1});
+  function observe(extra={}){
+    const receipt={run:task.run,status:"failed",passed:false,checks:[{command:"first",exit_code:1,passed:false}],...extra};
+    row.acceptance_results=JSON.stringify(receipt);
+    Object.assign(row.acceptance_event,{event_type:"supervisor.acceptance",
+      stamp:digest(JSON.stringify({type:"supervisor.acceptance",...receipt}))});
+    reply.acceptance={...receipt,configured:true,commands};
+    return blockedTerminal(task,row,reply,()=>true);
+  }
+  const result=observe();
+  const reserved={...task,result,status:"blocked",phase:"blocked",admission:{brief_sha256:digest("contract")}};
+  assert.equal(result.error,"failed_turn_checked");
+  assert(!result.ok && result.blocked && !managedAttempt(reserved,{root:()=>true}));
+  assert(detachedReservation(reserved) && closedRepair(reserved,row));
+  assert.throws(()=>blockedTerminal(task,row,reply,pid=>pid!==112),/attempt_unverified/);
+  for(const extra of [{run:1},{status:"passed",passed:true},{checks:[]},
+    {checks:[{command:"next",passed:false}]},{checks:[{command:"first",passed:true}]}])
+    assert.throws(()=>observe(extra),/attempt_unverified/);
+  const fail={command:"first",exit_code:101,passed:false};
+  for(const delta of [{exit_code:0},{signal:"SIGTERM"},{cancelled:true},{timed_out:true},{command:"next"}])
+    assert.throws(()=>observe({checks:[{...fail,...delta}]}),/attempt_unverified/);
+  assert.throws(()=>observe({checks:[fail,{...fail,command:"next"}]}),/attempt_unverified/);
+  assert.equal(observe({checks:[{command:"first",passed:true,exit_code:0},
+    {...fail,command:"next"}]}).error,"failed_turn_checked");
+});
