@@ -5,6 +5,23 @@ import { readFileSync, realpathSync } from "node:fs";
 import { canonical, digest, native, parse, present, sha, workerId } from "./queue-wake.mjs";
 import { reservationIndex, queueConflict } from "../src/app/studio-wave.js";
 
+// Negative evidence only: one final host receipt bound to this failed run.
+// Matching a successful host check must never override the worker exit code.
+export function failedHostReceipt(row,check) {
+  const event=row.acceptance_event, run=row.current_run;
+  if(row.status!=="failed" || row.attention_reason || !Number.isInteger(row.exit_code) || row.exit_code===0 ||
+    !run?.finished_at || run.run_status!=="failed" || row.acceptance_event_count!==1 ||
+    event?.actor!=="supervisor" || event.event_type!=="supervisor.acceptance" ||
+    event.task_id!==row.id || event.run_id!==run.id || !row.acceptance_results ||
+    !check?.configured || check.run!==row.run_count || !Array.isArray(check.commands) || !check.commands.length)return false;
+  const stored=parse(row.acceptance_results);
+  return stored?.run===row.run_count && ["passed","failed"].includes(stored.status) &&
+    stored.passed===(stored.status==="passed") && check.status===stored.status && check.passed===stored.passed &&
+    Array.isArray(stored.checks) && equal(check.checks,stored.checks) &&
+    equal(stored.checks.map(c=>c?.command),check.commands) && equal(parse(row.acceptance),check.commands) &&
+    event.stamp===digest(JSON.stringify({type:"supervisor.acceptance",...stored}));
+}
+
 // A detached check from a previous tip is neither a publisher nor a landed
 // ancestor. Keep its footprint in the placement index until the cycle lands
 // or returns it. This predicate alone cannot authorize a concurrent writer.
@@ -41,6 +58,8 @@ export function detachedReservation(task) {
     (check.stale===undefined || typeof check.stale==="boolean");
   if(result.error==="acceptance_failed")return check?.run===task.run &&
     ["failed","interrupted","cancelled"].includes(check.status) && check.passed!==true;
+  if(result.error==="failed_turn_checked")return check?.run===task.run &&
+    ["passed","failed"].includes(check.status) && check.passed===(check.status==="passed");
   if(result.error==="worker_timed_out" || result.error==="worker_failed")
     return check?.run==null && check?.status==null && check?.passed!==true;
   return false;
@@ -61,6 +80,8 @@ export function closedRepair(task,row) {
       run?.id!=="run-"+row.id+"-"+task.run || run.task_id!==row.id || run.attempt!==task.run ||
       run.base_sha!==row.base_commit || !run.finished_at || run.run_status!==row.status)return false;
   const error=task.result.error;
+  if(error==="failed_turn_checked")return task.result.blocked===true && !row.landed_branch &&
+    !task.execution_checkpoint && failedHostReceipt(row,task.result.acceptance);
   if(row.status==="completed"){
     if(!["no_delivery","acceptance_failed","no_work","two_stall","invalid_report"].includes(error) ||
        row.acceptance_event_count!==1 || !row.acceptance_results)return false;

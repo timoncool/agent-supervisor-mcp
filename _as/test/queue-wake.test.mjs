@@ -2816,3 +2816,31 @@ for(const [duplicate,typed] of [[false,false],[true,false],[true,true]])test("st
   assert.equal(current.result.run,2);
   assert.deepEqual(f.calls,[]);
 });
+
+test("late host success quarantines a failed turn without authorizing retries, acceptance or a global hold",async()=>{
+  const {blockedTerminal}=await import("../queue-owner.mjs");
+  const {closedRepair,detachedReservation}=await import("../queue-isolation.mjs");
+  const {managedAttempt}=await import("../queue-cycle-task.mjs");
+  const {digest}=await import("../queue-wake.mjs");
+  const {task,row,reply}=closedWorker();
+  Object.assign(row,{status:"failed",exit_code:1,pid:111,run_host_pid:112});
+  row.current_run.run_status="failed";
+  Object.assign(row.acceptance_event,{event_type:"supervisor.acceptance",
+    stamp:digest(JSON.stringify({type:"supervisor.acceptance",...JSON.parse(row.acceptance_results)}))});
+  Object.assign(reply,{task_id:row.id,status:"failed",worktree_path:row.worktree_path,exit_code:1});
+  const result=blockedTerminal(task,row,reply,()=>true);
+  assert.equal(result.error,"failed_turn_checked");
+  assert(!result.ok && result.blocked);
+  const reserved={...task,result,status:"blocked",phase:"blocked",admission:{brief_sha256:"a".repeat(64)}};
+  assert(!managedAttempt(reserved,{root:()=>true}));
+  assert(detachedReservation(reserved) && closedRepair(reserved,row));
+  for(const change of [{claim_count:1},{claimed:1},{exit_code:0},{run_count:3},{landed_head:row.base_commit},
+    {acceptance_event_count:2},{acceptance_event:null},{acceptance_event:{...row.acceptance_event,stamp:"bad"}},
+    {acceptance_results:null},{current_run:{...row.current_run,finished_at:null}}]){
+    assert.throws(()=>blockedTerminal(task,{...row,...change},reply,()=>true),/attempt_unverified/);
+    assert(!closedRepair(reserved,{...row,...change}));
+  }
+  for(const change of [{status:"running"},{run:1},{checks:[]},{passed:false}])
+    assert.throws(()=>blockedTerminal(task,row,{...reply,acceptance:{...reply.acceptance,...change}},()=>true),/attempt_unverified/);
+  for(const pid of [111,112])assert.throws(()=>blockedTerminal(task,row,reply,p=>p!==pid),/attempt_unverified/);
+});

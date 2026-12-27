@@ -23,7 +23,7 @@ import { inDetachedAcceptance } from "./queue-slots.mjs";
 import { readCapacity, rollingRunner, rollingLimits, validReservations } from "./queue-capacity.mjs";
 import { assertOwner, automationFor, branchAt, checkoutContext, configureAutomation, deriveContract, sameAcceptance } from "./queue-automation.mjs";
 import { preparePool, preparationKind } from "./queue-preparation.mjs";
-import { independentProgress, placementPolicy, npmWorkspace, reservedReturn } from "./queue-isolation.mjs";
+import { independentProgress, placementPolicy, npmWorkspace, reservedReturn, failedHostReceipt } from "./queue-isolation.mjs";
 import { policy } from "./routing.mjs";
 import { buildRuntimeContract, runtimeContractHash } from "../src/domain/worker-preflight.js";
 import { dependencyIds, queueConflict, reservationIndex } from "../src/app/studio-wave.js";
@@ -2187,11 +2187,11 @@ function stoppedReason(row) {
   if (row.status==="failed" && !row.attention_reason) return "worker_failed";
 }
 
-// A failed model process does not produce a successful acceptance receipt.
-// Its exact, closed SQL run and absent writers can release a *coding seat*
-// only. Keep the checkout/scope and resume the same worker through the cycle.
+// A detached host can finish after a failed model turn. Its checks prove
+// termination only. Quarantine that attempt; never accept it or auto-resume it.
 function stoppedTerminal(task,row,result,isAbsent) {
   const reason=stoppedReason(row),run=row.current_run,n=row.run_count,id=row.id;
+  const quarantined=reason==="worker_failed" && failedHostReceipt(row,result.acceptance);
   const commands=task.acceptance?.commands ?? task.result?.acceptance?.commands;
   const ended=pid=>pid==null || endedBy(pid,run?.finished_at,isAbsent===absent ? {} : {absent:isAbsent});
   requireProof(reason && observedTurn(task,row) && workerId(task)===id && !row.cancel_requested_at &&
@@ -2206,12 +2206,13 @@ function stoppedTerminal(task,row,result,isAbsent) {
     (result.run_count===undefined || result.run_count===n) && result.exit_code===row.exit_code &&
     (row.exit_code===null || Number.isInteger(row.exit_code) && row.exit_code!==0) &&
     (row.attention_reason??null)===(result.attention_reason??null) &&
-    row.acceptance_event_count===0 && !row.acceptance_results && !row.acceptance_event &&
+    (quarantined || row.acceptance_event_count===0 && !row.acceptance_results && !row.acceptance_event) &&
     Array.isArray(commands) && commands.length && equal(parse(row.acceptance),commands) &&
     equal(result.acceptance?.commands,commands) && result.acceptance.configured===true &&
-    !result.acceptance.passed && !["running","pending","passed"].includes(result.acceptance.status) &&
+    (quarantined || !result.acceptance.passed && !["running","pending","passed"].includes(result.acceptance.status)) &&
     ended(row.pid) && ended(row.run_host_pid),"attempt_unverified");
-  return {ok:false,blocked:true,workerId:id,run:n,acceptance:result.acceptance,error:reason};
+  return {ok:false,blocked:true,workerId:id,run:n,acceptance:result.acceptance,
+    error:quarantined ? "failed_turn_checked" : reason};
 }
 
 // Only the runtime observer can retire a warning, and only as a negative
