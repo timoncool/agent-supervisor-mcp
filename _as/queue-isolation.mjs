@@ -31,6 +31,11 @@ export function detachedReservation(task) {
     !task.worker_id || task.worker_id!==result?.workerId || !Number.isSafeInteger(task.run) ||
     task.run<1 || task.run!==result.run || result.blocked!==true || result.ok!==false ||
     (task.error && task.error!==result.error))return false;
+  // A no-work report can pass its commands without delivering a commit.
+  // Keep the checkout reservation (including the SQL and resource guards)
+  // instead of requiring a nonexistent landing from an unrelated consumer.
+  if(result.error==="no_work")return check?.run===task.run &&
+    check.status==="passed" && check.passed===true && !check.stale;
   if(result.error==="acceptance_failed")return check?.run===task.run &&
     ["failed","interrupted","cancelled"].includes(check.status) && check.passed!==true;
   if(result.error==="worker_timed_out" || result.error==="worker_failed")

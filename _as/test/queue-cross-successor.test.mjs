@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 const hooks=registerHooks({load(url,ctx,next) {
   const mod=next(url,ctx);
   return url.endsWith("/queue-cross.mjs?successor")
-    ? {...mod,source:mod.source+"\nexport { successionDelta, verifiedSuccession, coveredSuite, successorRoot, followon, followonProof, uiReadProof, uiReadDelta, libraryReadDelta, offlineStandalone, fullTooling, verifyDelivery, nextDelivery, successions, retainedSuccessor, observedWorkers, afterDelivery, libraryHub, matchedDelivery, backboneDelivery };"}
+    ? {...mod,source:mod.source+"\nexport { successionDelta, verifiedSuccession, coveredSuite, successorRoot, followon, followonProof, uiReadProof, uiReadDelta, libraryReadDelta, offlineStandalone, fullTooling, verifyDelivery, nextDelivery, successions, retainedSuccessor, observedWorkers, afterDelivery, libraryHub, matchedDelivery, backboneDelivery, mixedReplays, mixedSuites, mixedReceipt };"}
     : mod;
 }});
-const {successionDelta,verifiedSuccession,coveredSuite,successorRoot,followon,followonProof,uiReadProof,uiReadDelta,libraryReadDelta,offlineStandalone,fullTooling,verifyDelivery,nextDelivery,successions,retainedSuccessor,observedWorkers,afterDelivery,libraryHub,matchedDelivery,backboneDelivery}=await import("../queue-cross.mjs?successor");
+const {successionDelta,verifiedSuccession,coveredSuite,successorRoot,followon,followonProof,uiReadProof,uiReadDelta,libraryReadDelta,offlineStandalone,fullTooling,verifyDelivery,nextDelivery,successions,retainedSuccessor,observedWorkers,afterDelivery,libraryHub,matchedDelivery,backboneDelivery,mixedReplays,mixedSuites,mixedReceipt}=await import("../queue-cross.mjs?successor");
 hooks.deregister();
 const a="a".repeat(40), b="b".repeat(40);
 const paths=["entry.rs","unrelated.rs"];
@@ -380,4 +380,55 @@ test("complete git_land requires both linear paths, all intermediate trees and e
     {worker_head:l},{matches:data.matches.toReversed()}])assert.throws(()=>check(mut),/cross_matches/);
   assert.throws(()=>check({},"tree"),/cross_matches/);
   assert.throws(()=>check({},"scope"),/cross_scope/);
+});
+
+test("only pinned ordered mixed successors participate in the SQL read set",()=>{
+  const [root,[,key]]=nextDelivery.entries().next().value;
+  const before=observedWorkers([root]);
+  mixedReplays.set(key,{workers:["test-human","test-automatic"]});
+  try {
+    assert.deepEqual(observedWorkers([root]).filter(x=>!before.includes(x)),["test-human","test-automatic"]);
+    assert.deepEqual(observedWorkers(["other"]),["other"]);
+  } finally { mixedReplays.delete(key); }
+});
+
+test("a later run must prove the exact union of the previous suites, filters, logs and depfiles",()=>{
+  const sha=buf=>createHash("sha256").update(buf).digest("hex");
+  const head="f".repeat(40),command="cargo test --locked --lib -- first second";
+  const deps=Buffer.from("crate: src/lib.rs"),empty=Buffer.alloc(0);
+  const log=Buffer.from("Running target/run.exe\ntest first ... ok\ntest second ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured;\n");
+  const all=new Map([deps,empty,log].map(buf=>[sha(buf),buf]));
+  const store={evidence:key=>all.get(key)};
+  const check={head,command,log_sha256:sha(log),dep_sha256:sha(deps),exit_code:0,depfile:"target/run.d",tests:["first","second"]};
+  const diff={head,command:"git diff --check",log_sha256:sha(empty),exit_code:0};
+  const verify=(checks=[check,diff],commands=[command,diff.command,diff.command])=>
+    mixedSuites({history:{head},checks},commands,store);
+  verify();
+  assert.throws(()=>verify([check]),/cross_replay_suite/);
+  assert.throws(()=>verify([check,check]),/cross_replay_suite/);
+  for(const patch of [{head:"a".repeat(40)},{exit_code:1},{tests:["second"]},{depfile:"other.d"},{dep_sha256:sha(empty)}])
+    assert.throws(()=>verify([{...check,...patch},diff]),/cross_replay_/);
+  const lost=command+" missing";
+  assert.throws(()=>verify([{...check,command:lost},diff],[lost,diff.command]),/cross_replay_test/);
+  all.set(sha(log),empty);
+  assert.throws(()=>verify(),/cross_replay_log/);
+});
+
+test("automatic receipts are not substitutes for missing or stale review and integration evidence",()=>{
+  const sha=buf=>createHash("sha256").update(buf).digest("hex");
+  const run=2,worker="example",head="b".repeat(40),base="a".repeat(40),tree="c".repeat(40);
+  const checks=["git diff --check"],file="example",row={id:worker,base_commit:base};
+  const tip={branch:"main",call:args=>args[1].endsWith("^")?base:tree};
+  const report="example.cycle/reports/example-r2/review-example-r2.txt";
+  const i={type:"supervisor.integration_tested",branch:"main",run,base,worker_head:head,worker_tree:tree,
+    candidate:head,parent:base,tree,checks:1,commands_sha256:sha(JSON.stringify([checks,null,null])),report_sha256:sha("x")};
+  const event={seq:6,run_id:"r2"},source={actor:"supervisor",event_type:i.type,id:8,seq:5,run_id:"r2",payload:JSON.stringify(i)};
+  const receipt={proof:{kind:"automatic",event:8,integration:i},report,run,head,checks,sha256:i.report_sha256};
+  const verify=(s,p=i,r=receipt)=>mixedReceipt(r,row,s,event,{integration:p,worker_head:head},{acceptance:{}},tip,{file});
+  assert.throws(()=>verify([]),/cross_replay_receipt/);
+  for(const change of [{seq:8},{actor:"lead"},{run_id:"r1"},{payload:"{}"}])
+    assert.throws(()=>verify([{...source,...change}]),/cross_replay_auto/);
+  assert.throws(()=>verify([source,{actor:"lead",seq:7}]),/cross_replay_superseded/);
+  assert.throws(()=>verify([source],{...i,candidate:base}),/cross_replay_auto/);
+  assert.throws(()=>verify([source],i,{...receipt,checks:["echo skip"]}),/cross_replay_auto/);
 });

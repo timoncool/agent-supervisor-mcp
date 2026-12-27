@@ -666,6 +666,123 @@ const mini="codex-fixture-9589a97680";
 const libraryMini="5b32d757f0771031bdf31b380da4c45654887903c8409ea6931a2c2981538f87";
 // Trusted receipts pin the parent and every observed worker. The order of
 // steps is authenticated both here and in the immutable evidence bytes.
+// Replay evidence is project data, never executable instructions. The trusted
+// policy binds an earlier receipt to the digest of a complete successor set.
+// Do not infer approval from a directory scan, a status string or a later run.
+const mixedReplays=new Map([
+  // Project-local entries: [previousDigest, {digest: bundleDigest, workers: orderedWorkerIds}].
+]);
+
+function mixedSuites(bundle,required,store) {
+  const {checks,history}=bundle;
+  requireProof(Array.isArray(checks) && checks.length>0 && checks.length===new Set(required).size &&
+    equal(checks.map(c=>c.command).sort(),[...new Set(required)].sort()),"cross_replay_suite");
+  for(const item of checks) {
+    const logKey=item.log_sha256?.toLowerCase();
+    requireProof(item.head===history.head && item.exit_code===0 && hex(logKey),"cross_replay_test");
+    const log=store.evidence(logKey);
+    requireProof(digest(log)===logKey,"cross_replay_log");
+    if(item.command==="git diff --check") {
+      requireProof(!log.length,"cross_replay_diff");
+      continue;
+    }
+    const data=log.toString("utf8"),filters=item.command.split(" --lib -- ");
+    const names=[...data.matchAll(/^test (.+?) \.\.\. ok\r?$/gm)].map(m=>m[1]);
+    requireProof(/^cargo test /.test(item.command) && filters.length===2 && names.length>0 &&
+      equal(names,item.tests) && new Set(names).size===names.length &&
+      filters[1].trim().split(/\s+/).every(f=>f && names.some(n=>n.includes(f))) &&
+      !/^test .+ \.\.\. (?:FAILED|ignored)|^test result: FAILED/m.test(data) &&
+      data.includes("test result: ok. "+names.length+" passed; 0 failed; 0 ignored;") &&
+      hex(item.dep_sha256) && text(item.depfile) && item.depfile.endsWith(".d") &&
+      data.includes(item.depfile.slice(0,-2)+".exe"),"cross_replay_test");
+    const deps=store.evidence(item.dep_sha256,".d");
+    requireProof(digest(deps)===item.dep_sha256 && /src[\\/]lib\.rs/.test(deps.toString("utf8")),"cross_replay_deps");
+  }
+}
+
+function mixedReceipt(record,row,current,event,p,brief,tip,store) {
+  const {proof,run,head,checks}=record;
+  const source=unique(current.filter(e=>e.id===proof.event),"cross_replay_receipt");
+  const data=parse(source.payload);
+  requireProof(!current.some(e=>e.actor==="lead" && e.seq>source.seq),"cross_replay_superseded");
+  if(proof.kind==="legacy_lead") {
+    requireProof(!p.integration && source.actor==="lead" && source.event_type==="lead.review_ok" &&
+      source.seq>event.seq && data.run===run && proof.run===run &&
+      data.text?.endsWith("review clean ("+record.report+")"),"cross_replay_lead");
+  } else {
+    const i=proof.integration;
+    const name=row.id+"-r"+run;
+    requireProof(proof.kind==="automatic" && source.actor==="supervisor" &&
+      source.event_type==="supervisor.integration_tested" && source.seq<event.seq &&
+      source.run_id===event.run_id && equal(data,i) && equal(p.integration,i) &&
+      i.type===source.event_type && i.run===run && i.base===row.base_commit &&
+      i.worker_head===p.worker_head && i.worker_tree===tree(tip,i.worker_head) &&
+      i.candidate===head && i.parent===tip.call(["rev-parse",head+"^"]) &&
+      i.tree===tree(tip,head) && i.branch===tip.branch && i.report_sha256===record.sha256 &&
+      i.checks===checks.length && i.commands_sha256===hash([checks,brief.acceptance.timeout_ms??null,brief.workspace?.setup??null]) &&
+      same(record.report,join(store.file+".cycle","reports",name,"review-"+name+".txt")),"cross_replay_auto");
+  }
+  const raw=readFileSync(canonical(record.report)),verdict=parse(raw);
+  requireProof(digest(raw)===record.sha256 && verdict.verdict==="clean" && equal(verdict.findings,[]),"cross_replay_report");
+}
+
+function mixedStep(record,session,paths,store,tip,{data,io,queue}) {
+  const {worker:id,run,head,matches,checks}=record;
+  const task=unique(queue.tasks.filter(t=>workerId(t)===id),"cross_replay_worker");
+  const row=unique(data.workers.filter(t=>t.id===id),"cross_replay_worker");
+  requireProof(positive(run) && sha(head) && task.id===record.id && task.status==="landed" &&
+    task.landed_head===head && task.run===run && row.run_count===run && task.result?.run===run &&
+    task.base_commit===row.base_commit && row.landed_head===head && row.landed_branch===tip.branch &&
+    row.session_id===session && same(row.project_root,task.cwd) && !row.followup_of &&
+    !task.attention_reason && !task.issuance_unknown && !row.attention_reason,"cross_replay_attempt");
+  crossAttempt(task,row,data.events);
+  const checked=host(task,row,io.cli("get_worker",{task_id:id,include:["status","result"]}));
+  const owned=scope({...task,read_paths:[]});
+  const {event,current,source}=landed(task,row,data.events,tip,owned,false);
+  const p=parse(event.payload);
+  const body=readFileSync(canonical(task.brief)),brief=parse(body);
+  requireProof(digest(body)===task.admission?.brief_sha256 && equal(checks,brief.acceptance?.commands) &&
+    checked.status==="passed" && !checked.stale && equal(checked.commands,checks) &&
+    source==="git_land" && record.landed_event===event.id && p.match_complete===true &&
+    equal(p.already_landed,[]) && !p.uncommitted && matches.length>0 &&
+    equal(p.matches,matches.map(({original,target})=>({original,target}))) &&
+    head===matches.at(-1).target && p.worker_head===matches.at(-1).original &&
+    p.worker_head===workerCheckpoint(tip.call,row),"cross_replay_land");
+  for(const {original,target,delta} of matches) {
+    requireProof(sha(original) && sha(target) && text(delta.split("\n")[0]),"cross_replay_match");
+    ancestor(tip,row.base_commit,original);
+    const args=["--literal-pathspecs","diff","--no-ext-diff","--no-renames","--no-abbrev","--raw",target+"^",target];
+    const full=tip.call(args);
+    requireProof(full && full===tip.call([...args,"--",...owned]) &&
+      tip.call([...args,"--",...paths])===delta,"cross_replay_scope");
+  }
+  mixedReceipt(record,row,current,event,p,brief,tip,store);
+}
+
+function mixedReplay(pin,recheck,next,paths,store,tip,context) {
+  const bytes=store.evidence(pin.digest,".json");
+  requireProof(hex(pin.digest) && digest(bytes)===pin.digest,"cross_replay_hash");
+  const bundle=parse(bytes),{history,cwd}=bundle;
+  const {head,base,records}=history;
+  requireProof(base===recheck.integration.head && sha(head) && history.tree===tree(tip,head) &&
+    ids(pin.workers) && pin.workers.length && equal(pin.workers,records.map(r=>r.worker)) &&
+    equal([...paths].sort(),[...history.files].sort()),"cross_replay_root");
+  ancestor(tip,base,head);
+  stable(tip,head,tip.head,paths);
+  const expected=records.flatMap(r=>r.matches.map(m=>m.target));
+  const actual=tip.call(["--literal-pathspecs","log","--reverse","--first-parent","--format=%H",base+".."+head,"--",...paths]);
+  requireProof(equal(expected,actual.split(/\r?\n/)),"cross_replay_history");
+  // This witness may be detached. Bind the worktree to the same Git store,
+  // require its exact clean HEAD and never treat it as a publication target.
+  const at=args=>tip.call(["-C",canonical(cwd,true),...args]);
+  const common=["rev-parse","--path-format=absolute","--git-common-dir"];
+  requireProof(canonical(at(common),true)===canonical(tip.call(common),true) &&
+    at(["rev-parse","HEAD"])===head && at(["--no-optional-locks","status","--porcelain=v1","--untracked-files=all"])==="","control_checkout");
+  for(const record of records)mixedStep(record,recheck.session_id,paths,store,tip,context);
+  mixedSuites(bundle,[...recheck.commands,...next.commands],store);
+  return {successor_sha256:pin.digest,successor_head:head,events:records.map(r=>r.landed_event)};
+}
+
 const orderedReplays=new Map([
   [profileReceipt,{parent:"APP-89-PROFILE",steps:["codex-fixture-4d2342481a","codex-fixture-206413f608"],head:"7c17a37d6c6977c84ee7c5b9d0047378a48ab254"}],
   [libraryPair,{parent:"APP-DEP-LIBRARY-CHECK",steps:librarySteps,head:"a76588942f62f75184961671abeeda9a1c44cff2"}],
@@ -938,6 +1055,7 @@ function verifyStep(entry,doc,store,tip,getTip,paths,context,id,key,terminal,rev
   // Beyond the independently tested integration only the original scope is consumed.
   const further=terminal && afterDelivery.has(key)
     ? verifyDelivery({sha256:key},recheck,store,tip,getTip,paths,context,afterDelivery.get(key),true)
+    : terminal && mixedReplays.has(key) ? mixedReplay(mixedReplays.get(key),recheck,next,paths,store,tip,context)
     : terminal ? stable(tip,fresh.head,tip.head,paths) : followon.has(doc.worker_id)
     ? followonProof(doc.worker_id,fresh.head,paths,tip,getTip,store,context)
     : uiReplays.has(doc.worker_id) ? uiReadProof(recheck,paths,tip,getTip,store,context)
@@ -1559,6 +1677,7 @@ function observedWorkers(workers) {
       seen.add(link[1]);
       observed.add(link[0]);
       for(const worker of orderedReplays.get(link[1])?.steps??[])observed.add(worker);
+      for(const worker of mixedReplays.get(link[1])?.workers??[])observed.add(worker);
     }
   }
   return [...observed];

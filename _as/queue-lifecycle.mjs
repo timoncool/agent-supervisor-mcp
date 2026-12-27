@@ -28,6 +28,11 @@ export function startAttempt(task,prior,policy) {
       return {version:journalVersion,policy:policy.digest,id:task.id,worker,run,contract:prior.contract,
         phase:"review",returns:prior.returns,errors:0,after:0,
         recovered_context:{reason:prior.reason,errors:prior.errors,at:prior.updated_at,reviewed:prior.reviewed}};
+    // A refused replay never consumed a new author attempt. Recover only
+    // those exact historical failures, once, with the original findings.
+    if(prior.phase==="escalated" && prior.failed_stage==="repair" && !prior.return_conflict &&
+       prior.errors>=policy.retries && prior.issue && /^rebase_conflict\n/.test(prior.reason??""))
+      return {...prior,phase:"repair",after:0,errors:0,return_conflict:true};
     if(prior.phase==="escalated" && prior.returns>=policy.retries && !prior.errors &&
        prior.reason && prior.reason!=="explicit_hold" && !prior.diagnoses)
       return {...prior,phase:"diagnose",issue:prior.issue??prior.reason,after:0};
@@ -216,6 +221,20 @@ export function reviewSeats(budget,policy,active) {
     take(phase);
     return true;
   };
+}
+
+// Give in-flight readers a bounded head start on an owner change. Keep
+// wake, first issues, author returns, local probes and publication live.
+// Crash expiry is mandatory: stale rollout files cannot strand the next PID.
+export function drainingReaders(file,policy,now) {
+  const path=file+".review-drain";
+  try {
+    if(!present(path))return false;
+    const entry=read(path);
+    return entry.version===1 && entry.pid===process.pid && entry.policy===policy.digest &&
+      Number.isSafeInteger(entry.start) && Number.isSafeInteger(entry.until) &&
+      entry.start<=now && now<entry.until && entry.until-entry.start<=15*60_000;
+  }catch{return false;}
 }
 
 export function createLifecycle({file,policy,owner,slots,wake,notify,control,open=openCycleJob,now=Date.now,mailbox}) {
@@ -430,7 +449,7 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
       return launch(task,state,slot,probe);
     };
     const reserved=new Set();
-    const takeReviewer=reviewSeats(budget,policy,active.values());
+    const takeReviewer=drainingReaders(file,policy,now()) ? ()=>false : reviewSeats(budget,policy,active.values());
     let probes=[...active.values()].filter(j=>j.probe).length;
     const ordered=jobs.filter(j=>order[j.state.phase]!==3).concat(reviewerOrder(jobs,lastReviewer));
     for(const {task,state,root} of ordered){

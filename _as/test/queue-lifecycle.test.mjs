@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setImmediate as yieldLoop } from "node:timers/promises";
-import { startAttempt, advanceCycle, createLifecycle, reviewerOrder, inputProducer, reviewSeats } from "../queue-lifecycle.mjs";
+import { startAttempt, advanceCycle, createLifecycle, reviewerOrder, inputProducer, reviewSeats, drainingReaders } from "../queue-lifecycle.mjs";
 import { managedAttempt, cycleAction, cycleIdentity, openCycleJob, resumeInputs, cycleReply, repairHistory, repairPrompt } from "../queue-cycle-task.mjs";
 import { modelSlots } from "../queue-slots.mjs";
 import { digest, fileReplySync, writerGone, endedBy, git as projectGit } from "../queue-wake.mjs";
@@ -124,6 +124,20 @@ test("a rejected author can pick up a clean sibling landing without another turn
     return {id:row.id,run_count:2};
   }});
   assert.equal(issued.phase,"observing");
+  const conflict=await cycleAction(supplied,{context:()=>({row,brief,task,root:project}),cli:(_,args)=>{
+    assert.equal(args.return_conflict,undefined);
+    return {error:"rebase_conflict",reason:"replay failed"};
+  }});
+  const next=advanceCycle(supplied,conflict,policy);
+  assert.equal(next.return_conflict,true);
+  assert.equal(next.issue,"recheck caller");
+  const returned=await cycleAction(next,{context:()=>({row,brief,task,root:project}),cli:(tool,args)=>{
+    assert.equal(args.expected_run,1);assert.equal(args.return_conflict,true);
+    assert.equal(args.rebase_onto,overlap);assert.equal(args.acceptance,undefined);
+    assert.match(args.prompt,/recheck caller/);
+    return {error:"rebase_conflict",reason:"unsafe"};
+  }});
+  assert.equal(returned.retry,true);
   assert.throws(()=>requiredRepairBase(supplied,row,{...brief,task:"stay at "+base},project),/brief_pinned_base/);
   assert.throws(()=>requiredRepairBase({...supplied,supplied_input:{head:workerHead}},row,brief,project),/input_history_changed/);
   assert.throws(()=>requiredRepairBase(supplied,row,brief,{...project,branch:"other"}),/target_changed/);
@@ -1340,4 +1354,65 @@ test("a bound prerequisite needs no magic wording and does not treat a host comm
   assert.deepEqual(next.seen_input,supplied_input);
   assert.equal(linkedBlocker(task,{...job,seen_input:next.seen_input},queue,row,links),undefined);
   assert.equal(linkedBlocker(task,job,queue,{...row,base_commit:head},links),undefined);
+});
+
+test("migrate exhausted replay failures once without dropping the original issue",t=>{
+  const {task,policy}=fixture(t);
+  const old={...startAttempt(task,null,policy),phase:"escalated",failed_stage:"repair",
+    errors:policy.retries,issue:"fix behaviour",reason:"rebase_conflict\nreplay"};
+  const next=startAttempt(task,old,policy);
+  assert.equal(next.phase,"repair");assert.equal(next.errors,0);
+  assert.equal(next.return_conflict,true);assert.equal(next.issue,old.issue);
+  for(const change of [{phase:"held"},{failed_stage:"prepare"},{return_conflict:true},{issue:""},{reason:"other"}]){
+    const state={...old,...change};
+    assert.equal(startAttempt(task,state,policy),state);
+  }
+});
+
+test("a release drains only new model calls, preserves author returns and expires on its own",async t=>{
+  const {file,queue,init,policy,budget}=fixture(t,2);
+  const now=Date.now();
+  const marker={version:1,pid:process.pid,policy:policy.digest,start:now,until:now+60_000};
+  const write=delta=>writeFileSync(file+".review-drain",JSON.stringify({...marker,...delta}));
+  for(const delta of [{pid:0},{policy:"other"},{until:now},{start:now+1},{until:now+1_000_000}]){
+    write(delta);
+    assert.equal(drainingReaders(file,policy,now),false);
+  }
+  write({});
+  let clock=now;
+  const calls=[];
+  const cycle=createLifecycle({...init,now:()=>clock,open:async job=>{
+    calls.push([job.id,job.phase,!!job.probe_only]);
+    if(job.phase==="repair")return {phase:"observing",next_run:2};
+    if(!job.probe_only)return {phase:"prepare"};
+    return job.id==="pkg-0"?{phase:"repair",reason:"failed test"}:{phase:"review",needs_provider:true};
+  }});
+  for(let n=0;n<2;n++){await cycle.tick(queue,budget);await yieldLoop();cycle.collect();}
+  assert.deepEqual(calls,[["pkg-0","review",true],["pkg-1","review",true],["pkg-0","repair",false]]);
+  clock=marker.until;
+  await cycle.tick(queue,budget);await yieldLoop();
+  assert.deepEqual(calls.at(-1),["pkg-1","review",false]);
+  await cycle.drain();
+});
+
+test("an older review helper drains only for the exact current parent lease and policy",async t=>{
+  const {readerLeaseDraining}=await import("../standalone-codex-env.mjs");
+  const {file,project}=fixture(t);
+  const pid=process.pid,start=Date.now();
+  const lease=JSON.stringify({pid,token:"example"}),policy="example";
+  const request={version:1,pid,lease:digest(lease),policy:digest(policy),start,until:start+30000};
+  writeFileSync(file+".dispatcher.lock",lease);
+  writeFileSync(file+".automation",policy);
+  const check=(n=pid,at=start)=>readerLeaseDraining(project.cwd,n,at);
+  assert.equal(check(),false);
+  writeFileSync(file+".review-drain",JSON.stringify(request));
+  assert.equal(check(),true);
+  assert.equal(check(pid+1),false);
+  assert.equal(check(pid,start-1),false);
+  assert.equal(check(pid,request.until),false);
+  writeFileSync(file+".automation","other");
+  assert.equal(check(),false);
+  writeFileSync(file+".automation",policy);
+  writeFileSync(file+".dispatcher.lock",JSON.stringify({pid,token:"other"}));
+  assert.equal(check(),false);
 });

@@ -701,7 +701,17 @@ export async function cycleAction(job,io={}) {
           ". Reproduce against the integrated caller, preserve independent changes, and keep the original scope and tests.";
       }
     }
+    // Ordinary rebases stay ordinary. Retry a refused replay exactly once
+    // with the opt-in, scoped private draft. Never reissue an ambiguous run.
+    if(job.return_conflict && payload.rebase_onto && payload.rebase_onto===root.branch) {
+      const target=(io.git??git)(root.cwd,["rev-parse","--verify","refs/heads/"+root.branch]);
+      check(!target.error && !target.signal && target.status===0 && sha(target.stdout?.trim()),"target_changed");
+      payload.rebase_onto=target.stdout.trim();
+    }
+    if(job.return_conflict && sha(payload.rebase_onto))payload.return_conflict=true;
     const result=await cli("resume_worker",payload);
+    if(result.error==="rebase_conflict" && payload.rebase_onto && !job.return_conflict)
+      return {phase:"repair",reason,return_conflict:true};
     if(result.error)return actionFailed(result);
     if(result.run_count!==run+1 || (result.id??result.task_id)!==job.worker)return {retry:true,reason:"resume_unconfirmed"};
     return {phase:"observing",next_run:run+1};
