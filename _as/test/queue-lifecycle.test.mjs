@@ -1218,3 +1218,90 @@ test("a named input can land before the first wait; queue, SQL and the read edge
   other.owned_paths=["0.js"];
   assert.equal(inputReceipt(task,job,queue),undefined);
 });
+
+test("a precise unmet out-of-scope file in a current blocked report is recognized after an unrelated first line",async t=>{
+  const {row,brief,task,project}=fixture(t);
+  const report={result:"Часть работы завершена",verification:["host checks pending"],
+    not_done:["Для исправления нужен jobs/deps.rs:12. Файл вне разрешённых путей."]};
+  const proof=(note=report.not_done[0])=>JSON.stringify({run:1,structured_report:{valid:true,report:{...report,not_done:[note]}}});
+  row.run_evidence=proof();
+  assert.equal(declaredBlocker(row,1),undefined);
+  row.goal_status="blocked";
+  const blocker=declaredBlocker(row,1);
+  assert.match(blocker,/jobs\/deps/);
+  assert.equal(screenNegative({run:1},row,{}).source,"author_blocked");
+  assert.equal(declaredBlocker(row,2),undefined);
+  for(const note of ["cargo.exe outside the allowed sandbox","host must verify jobs/deps.rs",
+      "Не удалось выполнить проверку вне разрешённых путей","No modification needed"])
+    assert.equal(declaredBlocker({...row,run_evidence:proof(note)},1),undefined);
+  const job={run:1,phase:"repair",issue:"original P1"};
+  const result=await cycleAction(job,{context:()=>({row,brief,task,root:project}),cli:()=>assert.fail("stale resume")});
+  assert.deepEqual(result,{phase:"repair",reason:job.issue,blocker});
+});
+
+test("a contract-bound path parks only the dependent repair and survives owner replacement without widening the brief",async t=>{
+  const {file,task,policy,init,queue,budget,slots,project}=fixture(t);
+  const provider={id:"upstream",cwd:task.cwd,status:"running",admission:{brief_sha256:"b".repeat(64)},
+    owned_paths:["src\\jobs\\deps.rs"]};
+  queue.tasks.push(provider);
+  const link={consumer:task.id,producer:provider.id,contract:task.admission.brief_sha256,
+    source:provider.admission.brief_sha256,path:"src/jobs/deps.rs"};
+  const doc={version:1,policy:policy.digest,queue:file,links:[link]};
+  writeFileSync(file+".inputs",JSON.stringify(doc));
+  const info={blocker:"jobs/deps.rs:77 outside the allowed paths"};
+  const hint=(links=doc.links,state=info)=>inputProducer(task,state,queue,undefined,links);
+  assert.equal(hint(),provider);
+  assert.equal(hint([],info),undefined);
+  for(const change of [{contract:"0"},{source:"c".repeat(64)},{path:"../jobs/deps.rs"},{producer:task.id}])
+    assert.equal(hint([{...link,...change}]),undefined);
+  for(const blocker of ["otherdeps.rs","jobs/back.rs","notjobs/deps.rs:2","../jobs/deps.rs","deps.rsx"])
+    assert.equal(hint(doc.links,{blocker}),undefined);
+  task.owned_paths.push(link.path);
+  assert.equal(hint(),undefined);
+  task.owned_paths.pop();
+  provider.depends_on=[task.id];
+  assert.equal(hint(),undefined);
+  provider.depends_on=[];
+  queue.tasks.push({...provider,id:"other"});
+  assert.equal(hint([...doc.links,{...link,producer:"other"}]),undefined);
+  queue.tasks.pop();
+  const calls=[];
+  async function open(job){
+    calls.push(job);
+    if(job.phase==="review")return {phase:"repair",...info,reason:"requires new input"};
+    return {phase:"observing",next_run:2};
+  }
+  let cycle=createLifecycle({...init,open});
+  await cycle.tick(queue,budget);await yieldLoop();cycle.collect();
+  await cycle.tick(queue,budget);await cycle.drain();
+  assert.equal(slots.free,1);
+  assert.deepEqual(calls.map(j=>j.phase),["review"]);
+  Object.assign(provider,{status:"landed",worker_id:"provider",run:3,landed_head:head});
+  cycle=createLifecycle({...init,open});
+  await cycle.tick(queue,budget);await cycle.drain();
+  assert.deepEqual(calls.map(j=>j.phase),["review","repair"]);
+  const job=calls[1];
+  assert.deepEqual(job.supplied_input,{id:provider.id,worker:"provider",run:3,head});
+  const load=()=>({id:"provider",run_count:3,landed_head:head,landed_at:"now",project_root:project.cwd,session_id:project.session_id});
+  checkInputReceipt(task,job,queue,project,load);
+  assert.equal(inputReceipt(task,{...info,seen_input:job.supplied_input},queue,doc.links),undefined);
+  for(const mismatch of [{queue:file+".other"},{policy:"2".repeat(64)},{links:[]}]){
+    writeFileSync(file+".inputs",JSON.stringify({...doc,...mismatch}));
+    assert.throws(()=>checkInputReceipt(task,job,queue,project,load),/input_receipt_changed/);
+  }
+  assert.deepEqual(task.owned_paths,["0.js"]);
+  assert.equal(task.read_paths,undefined);
+});
+
+test("an existing read dependency handles either separator but never turns an owned path into an input",t=>{
+  const {task,queue}=fixture(t);
+  task.read_paths=["src\\jobs\\deps.rs","src/jobs/deps.rs"];
+  const other={id:"produce",cwd:task.cwd,status:"running",owned_paths:["src/jobs/deps.rs"]};
+  queue.tasks.push(other);
+  const state={required_input:"src\\jobs\\deps.rs"};
+  assert.equal(inputProducer(task,state,queue),other);
+  assert.equal(requiredInput(task,"jobs/deps.rs","fix deps.rs"),"src/jobs/deps.rs");
+  task.owned_paths.push("src/jobs/deps.rs");
+  assert.equal(inputProducer(task,state,queue),undefined);
+  assert.equal(requiredInput(task,"jobs/deps.rs","fix deps.rs"),undefined);
+});

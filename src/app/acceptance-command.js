@@ -108,6 +108,14 @@ function resolveBash(env) {
 // Adapt only a literal executable + version flag, never parse a shell line.
 // Keep the exact original command in result receipts and ownership guards.
 export function acceptanceScript(command, platform = process.platform) {
+  // MSYS turns /b into a drive and Bash consumes unquoted backslashes.
+  // Only adapt a literal binary comparison, never shell expressions.
+  if (platform === "win32") {
+    const fc = /^fc\.exe \/b ((?:[a-z]:[\\/])?[\w.-]+(?:[\\/][\w.-]+)*) ((?:[a-z]:[\\/])?[\w.-]+(?:[\\/][\w.-]+)*)$/i.exec(command);
+    if (fc && fc[0] === command && !fc.slice(1).some(p => p.split(/[\\/]/).includes(".."))) {
+      return `MSYS2_ARG_CONV_EXCL='*' fc.exe /b '${fc[1]}' '${fc[2]}'`;
+    }
+  }
   if (platform === "win32" &&
       /^\.\\(?:[A-Za-z0-9_.-]+\\)+[A-Za-z0-9_-]+\.cmd --version$/.test(command) &&
       !command.split("\\").includes("..")) return command.replaceAll("\\", "/");

@@ -46,7 +46,10 @@ export async function cloneInstall(source, dest, cancelled = () => false, genera
         // Some v1 pool manifests included build caches. The timestamp
         // only reconstructs the candidate file set. The entire old hash
         // must still match. Neither old nor new cache files are mounted.
-        if (item.cache && (await lstat(join(source, item.path))).birthtimeMs > generation.created) continue;
+        if (item.cache) {
+          item.created = (await lstat(join(source, item.path))).birthtimeMs;
+          if (item.created > generation.created) continue;
+        }
         const bytes = await readFile(join(source, item.path));
         item.hash = digest(bytes);
         if (!item.cache) await writeFile(join(dest, item.path), bytes, { flag: "wx" });
@@ -55,13 +58,28 @@ export async function cloneInstall(source, dest, cancelled = () => false, genera
   };
   await Promise.all(Array.from({ length: Math.min(files.length, availableParallelism()) }, copy));
   if (failure) throw failure;
+  return installDigest(files, generation);
+}
+
+export function installDigest(files, generation) {
   const legacy = createHash("sha256"), clean = createHash("sha256");
   for (const file of files) if (file.hash) {
     legacy.update(file.path).update("\0").update(file.hash);
     if (!file.cache) clean.update(file.path).update("\0").update(file.hash);
   }
   const current = clean.digest("hex");
-  return current === generation.tree ? current : legacy.digest("hex");
+  const original = legacy.digest("hex");
+  if (current === generation.tree || original === generation.tree) return generation.tree;
+  // Extending a v1 pool replaces allocation.json. Slot 1 was created after
+  // copying slot 0 and before any job could write caches. Reconstruct that
+  // earlier candidate only; the original pinned digest still has to match.
+  if (generation.slotEnd < generation.created) {
+    const first = createHash("sha256");
+    for (const file of files) if (file.hash && (!file.cache || file.created <= generation.slotEnd))
+      first.update(file.path).update("\0").update(file.hash);
+    if (first.digest("hex") === generation.tree) return generation.tree;
+  }
+  return original;
 }
 
 export function npmReplicaNeeded(commands, options, home = supervisorRoot, platform = process.platform) {
@@ -120,7 +138,10 @@ export async function mountReplica(options, home = supervisorRoot) {
   };
   await validate();
   await runGitAsync(dir, ["check-ignore", "--quiet", "--", "frontend/node_modules/.bin/vitest.cmd"]);
-  const tmp = await mkdtemp(join(tmpdir(), "supervisor-npm-"));
+  // TEMP may be a Windows short name, a junction or a macOS alias.
+  // Resolve only the parent before creation; the private child and mount
+  // must still point to exactly the recorded paths at cleanup.
+  const tmp = await mkdtemp(join(await realpath(tmpdir()), "supervisor-npm-"));
   const install = join(tmp, "node_modules");
   let mounted = false;
   const cleanup = async () => {
@@ -136,7 +157,11 @@ export async function mountReplica(options, home = supervisorRoot) {
   try {
     await mkdir(install);
     const created = (await lstat(join(pool, "allocation.json"))).birthtimeMs;
-    const hash = await cloneInstall(source, install, () => !!control?.isCancelled?.(), { created, tree: doc.tree });
+    const second = doc.width > 1 && await lstat(join(pool, "1")).catch(e => {
+      if (e.code !== "ENOENT") throw e;
+    });
+    const slotEnd = second && second.isDirectory() ? second.birthtimeMs : undefined;
+    const hash = await cloneInstall(source, install, () => !!control?.isCancelled?.(), { created, tree: doc.tree, slotEnd });
     if (hash !== doc.tree) throw new Error("npm_pool_bytes_changed");
     await validate();
     await symlink(install, link, "junction");

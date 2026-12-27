@@ -417,3 +417,15 @@ test("a witnessed continuation only redirects the dependency of a still unissued
   event.actor="worker";
   assert.throws(prove,/refusal/);
 });
+
+test("hot insertion can serialize a shared symbol without blocking unrelated work",()=>{
+  const {queue,input,load}=hotSample();
+  const insert=queue.tasks.shift(),id=insert.id;
+  queue.provider_limits={codex:8};
+  const plan={id,sources:[],size:[2,3],extraWrites:["B"],inputs:{[id]:[null,hash(input[id])]}};
+  const run=resources=>hotPreview(queue,[{...plan,insert:{...insert,resources}}],load).next;
+  const resources=["symbol:queue/publish"];
+  assert.deepEqual(run(resources).tasks.at(-1).resources,resources);
+  for(const bad of ["x",null,[null],[""],["a","a"],["x\n"],[" ".repeat(4)]])
+    assert.throws(()=>run(bad),/insert/);
+});

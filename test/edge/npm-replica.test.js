@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, symlinkSync, unlinkSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGit } from "../../src/infra/git.js";
-import { mountReplica, npmReplicaNeeded } from "../../src/infra/npm-replica.js";
+import { installDigest, mountReplica, npmReplicaNeeded } from "../../src/infra/npm-replica.js";
 
 const sha = data => createHash("sha256").update(data).digest("hex");
 function fixture(t) {
@@ -78,4 +78,60 @@ test("no npm injection into a changed generation, missing pin or unrelated check
   writeFileSync(join(opts.cwd, "frontend", "package-lock.json"), "changed generation");
   await assert.rejects(mountReplica(opts, home), /pool_install_changed/);
   assert.equal(existsSync(dest), false);
+});
+
+test("an aliased temp directory is canonicalized before creation, never after mounting", async t => {
+  const { home, opts, dest } = fixture(t);
+  const parent = join(home, "scratch"), alias = join(home, "alias");
+  mkdirSync(parent);
+  symlinkSync(parent, alias, "junction");
+  const key = process.platform === "win32" ? "TEMP" : "TMPDIR";
+  const prior = process.env[key];
+  try {
+    process.env[key] = alias;
+    const lease = await mountReplica(opts, home);
+    assert.equal(existsSync(dest), true);
+    await lease.cleanup();
+    assert.equal(existsSync(dest), false);
+    assert.deepEqual(readdirSync(parent), []);
+  } finally {
+    if (prior === undefined) delete process.env[key];
+    else process.env[key] = prior;
+  }
+});
+
+test("replacing a mounted junction must leave the unrelated destination untouched", async t => {
+  const { home, opts, dest } = fixture(t);
+  const other = join(home, "other");
+  mkdirSync(other);
+  const lease = await mountReplica(opts, home);
+  const original = realpathSync.native(dest);
+  unlinkSync(dest);
+  symlinkSync(other, dest, "junction");
+  try {
+    await assert.rejects(lease.cleanup(), /npm_mount_replaced/);
+    assert.equal(realpathSync.native(dest), realpathSync.native(other));
+  } finally {
+    unlinkSync(dest);
+    symlinkSync(original, dest, "junction");
+    await lease.cleanup();
+  }
+});
+
+test("an extended pool recovers the old cache boundary only with an exact install digest", () => {
+  const files = [
+    { path: "core", hash: sha("installed") },
+    { path: "generated/old", hash: sha("old"), cache: true, created: 8 },
+    { path: "generated/new", hash: sha("new"), cache: true, created: 18 },
+  ];
+  const pin = createHash("sha256");
+  for (const f of files.slice(0, 2)) pin.update(f.path).update("\0").update(f.hash);
+  const tree = pin.digest("hex");
+  const generation = { created: 20, slotEnd: 12, tree };
+  assert.equal(installDigest(files, generation), tree);
+  for (const slotEnd of [undefined, 1, 18, 21]) {
+    assert.notEqual(installDigest(files, { ...generation, slotEnd }), tree);
+  }
+  files[0].hash = sha("changed");
+  assert.notEqual(installDigest(files, generation), tree);
 });

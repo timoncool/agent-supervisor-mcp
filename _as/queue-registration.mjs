@@ -927,7 +927,10 @@ export function hotPreview(queue,plans,load,validate=()=>{},attest){
         "insert","preflight_id","replaceParent"].includes(k)),"plan");
     if(insert)guard(!["APP-AMPH-FP8-CUDA","APP-ACPP-NINJA"].includes(id),"plan");
     if(insert)guard(Object.keys(insert).every(k=>["id","brief","cwd","owned_paths","read_paths","depends_on",
-      "runner","model","phase","status"].includes(k)) && insert.status==="deferred" &&
+      "runner","model","phase","status","resources"].includes(k)) && insert.status==="deferred" &&
+      (!Object.hasOwn(insert,"resources") || Array.isArray(insert.resources) &&
+        new Set(insert.resources).size===insert.resources.length &&
+        insert.resources.every(key=>typeof key==="string" && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(key))) &&
       rollingRunner(insert.runner) && queue.provider_limits?.[routePool(insert,queue.provider_limits??{})]>0 &&
       typeof insert.model==="string" && !!insert.model.trim(),"insert");
     const stamp=hash(plan),target=next.tasks.find(t=>t.id===id);

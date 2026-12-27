@@ -215,26 +215,76 @@ async function screenSubmission(job,io,current,verify) {
     ...(findings.length?{reason:findings.map(f=>f.text).join("\n").slice(0,6000)}:{})}};
 }
 
+// Scheduling hints for a dependency discovered after both briefs were issued.
+// Bind both contracts. No path here is ever added to a sandbox or to a brief.
+export function inputLinks(file,policy) {
+  if(!file || !isDigest(policy))return [];
+  try {
+    const doc=read(file+".inputs");
+    if(doc?.version===1 && doc.policy===policy && typeof doc.queue==="string" &&
+       resolve(doc.queue)===resolve(file) && Array.isArray(doc.links))return doc.links;
+  } catch { /* optional; never expand the scope using unreadable metadata */ }
+  return [];
+}
+
+export function inputPath(value) {
+  if(typeof value!=="string" || !value || value.includes(":"))return;
+  const path=value.replaceAll("\\","/");
+  if(path.split("/").every(p=>p && p!=="." && p!==".."))return path;
+}
+
+export function inputFiles(task){
+  const own=new Set((task.owned_paths??[]).map(inputPath));
+  return new Set((task.read_paths??[]).map(inputPath).filter(p=>p && !own.has(p)));
+}
+
+// An explicit plan edge can match a path suffix in a diagnostic (including
+// file:line). A mere filename never authorizes guessing which provider to use.
+export function inputEdge(task,state,queue,links) {
+  if(!links?.length || !state.blocker || typeof state.blocker!=="string" ||
+     !isDigest(task.admission?.brief_sha256))return;
+  const tokens=(state.blocker.match(/[a-z0-9_.\\/-]+\.[a-z][a-z0-9_]{0,15}(?![a-z0-9_])/ig)??[])
+    .map(inputPath).filter(Boolean);
+  const matches=new Set();
+  for(const link of links){
+    if(link?.consumer!==task.id || link.contract!==task.admission.brief_sha256 ||
+       link.producer===task.id || !isDigest(link.source))continue;
+    const path=inputPath(link.path);
+    if(!path || task.owned_paths?.some(p=>inputPath(p)===path) ||
+       (state.required_input && path!==inputPath(state.required_input)) ||
+       !tokens.some(t=>path===t || path.endsWith("/"+t)))continue;
+    const provider=queue.tasks.find(t=>t.id===link.producer);
+    if(provider?.admission?.brief_sha256===link.source && !provider.manual_check &&
+       provider.cwd && native(provider.cwd)===native(task.cwd) &&
+       (!workerId(provider) || workerId(provider)!==workerId(task)) &&
+       provider.owned_paths?.some(p=>inputPath(p)===path))matches.add(provider);
+  }
+  if(matches.size===1)return [...matches][0];
+}
+
 // A wait can end between owner ticks, or even during a handover. Carry the
 // exact producer through to resume, not merely a boolean "unblocked".
-export function inputReceipt(task,state,queue) {
+export function inputReceipt(task,state,queue,links=[]) {
   const wanted=state.waiting_for??state.supplied_input?.id;
   const names=new Set(typeof state.blocker==="string" ? state.blocker.match(/[a-zA-Z0-9_-]+/g) : []);
-  if(!wanted && !names.size)return;
-  const inputs=new Set((task.read_paths??[]).filter(p=>!task.owned_paths?.includes(p)));
-  if(state.required_input && !inputs.has(state.required_input))return;
-  const matches=queue.tasks.filter(t=>t.id!==task.id && (wanted?t.id===wanted:names.has(t.id)) &&
+  const edge=inputEdge(task,state,queue,links);
+  if(!wanted && !names.size && !edge)return;
+  const inputs=inputFiles(task);
+  const required=inputPath(state.required_input);
+  if(state.required_input && !inputs.has(required))return;
+  const matches=queue.tasks.filter(t=>t.id!==task.id && (wanted?t.id===wanted:edge?t===edge:names.has(t.id)) &&
     !t.manual_check && t.cwd && native(t.cwd)===native(task.cwd) &&
-    t.owned_paths?.some(p=>inputs.has(p) && (!state.required_input || state.required_input===p)));
+    (edge?t===edge:t.owned_paths?.some(p=>inputs.has(inputPath(p)) && (!required || required===inputPath(p)))));
   if(matches.length!==1 || matches[0].status!=="landed")return;
   const p=matches[0];
   if(!validId(p.id) || !validId(workerId(p)) || !sha(p.landed_head) ||
       !Number.isSafeInteger(p.run) || p.run<1 || workerId(p)===workerId(task))return;
-  return {id:p.id,worker:workerId(p),run:p.run,head:p.landed_head};
+  const receipt={id:p.id,worker:workerId(p),run:p.run,head:p.landed_head};
+  if(!equal(receipt,state.seen_input))return receipt;
 }
 
 export function checkInputReceipt(task,job,queue,root,load) {
-  const receipt=inputReceipt(task,job,queue);
+  const receipt=inputReceipt(task,job,queue,inputLinks(job.file,job.policy));
   check(receipt && equal(receipt,job.supplied_input),"input_receipt_changed");
   const upstream=load(receipt.worker);
   check(upstream?.id===receipt.worker && upstream.run_count===receipt.run &&
@@ -530,8 +580,14 @@ function unchangedRejection(job,pin,route,row) {
 // deliverables. "Tests not run here" alone is not a scope conflict.
 export function declaredBlocker(row,run) {
   const report=authorEvidence(row,run);
-  if(!report?.not_done?.length || !/^\s*(?:blocked|заблокирован[аоы]?)(?=$|[\s.:—-])/iu.test(report.result))return;
+  if(!report?.not_done?.length)return;
   const text=[report.result,...report.not_done].join("\n");
+  // Some authors put the concrete blocker in not_done and describe completed
+  // work first. A host-only verification problem is not a code dependency.
+  if(row.goal_status==="blocked" && report.not_done.some(note=>
+    /(?:вне (?:разреш[её]н|области|мо(?:их|ей)|owned_paths)|за пределами (?:доступн|разреш|owned)|не (?:вход[ия]т|включ[её]н).{0,32}(?:owned_paths|област|список|разреш)|outside (?:the )?(?:scope|owned|allow|permitted))/iu.test(note) &&
+    /[a-z0-9_-]+\.(?!(?:exe|cmd|bat|log)\b)[a-z][a-z0-9_]{0,15}(?![a-z0-9_])/i.test(note)))return text.slice(0,5600);
+  if(!/^\s*(?:blocked|заблокирован[аоы]?)(?=$|[\s.:—-])/iu.test(report.result))return;
   if(!/(?:outside (?:the )?(?:scope|owned|allow)|requires? (?:a |an )?(?:separate|upstream)|only .{0,75}(?:impossible|cannot)|невозможно|вне (?:области|разреш)|за пределами|отдельн.{0,30}исправлен|(?:нужна|необходима|требуется) новая баз|отсутствует в (?:текущей )?базе|нужен предшественник|missing (?:from (?:the )?(?:current )?base|prerequisite)|requires? (?:a |the )?new base)/iu.test(text))return;
   return text.slice(0,5600);
 }
@@ -540,8 +596,7 @@ export function declaredBlocker(row,run) {
 // prioritize an existing producer of an already registered, read-only file.
 export function requiredInput(task,report,diagnosis) {
   if(!report || typeof diagnosis!=="string")return;
-  const paths=[...new Set(task.read_paths??[])].filter(p=>typeof p==="string" && p &&
-    !p.includes("..") && !p.includes(":") && !/^[\\/]/.test(p) && !task.owned_paths.includes(p));
+  const paths=[...inputFiles(task)];
   const matches=paths.filter(p=>{
     const name=p.split(/[\\/]/).at(-1);
     return name && (report.includes(p) || report.includes(name)) &&
@@ -600,6 +655,12 @@ export async function cycleAction(job,io={}) {
   if(job.phase==="repair"){
     const reason=job.issue||current.repair||job.reason;
     check(!!reason,"missing_repair_evidence");
+    // Reconcile a persisted pre-upgrade rejection before spending a coder
+    // slot on the same missing input. Never promote it to a clean receipt.
+    if(!job.blocker && !job.supplied_input){
+      const blocker=declaredBlocker(row,run);
+      if(blocker)return {phase:"repair",reason,blocker};
+    }
     const payload={...args,prompt:repairPrompt(reason,repairHistory(job)),expected_run:run,...resumeInputs(row,brief,io.git)};
     if(job.supplied_input){
       const base=requiredRepairBase(job,row,brief,root,io.git);

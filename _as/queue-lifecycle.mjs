@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { managedAttempt, openCycleJob, inputReceipt } from "./queue-cycle-task.mjs";
+import { managedAttempt, openCycleJob, inputReceipt, inputEdge, inputPath, inputFiles, inputLinks } from "./queue-cycle-task.mjs";
 import { digest, native, present, privateDir, read, workerId } from "./queue-wake.mjs";
 import { unlockPressure } from "../src/domain/unlock-order.js";
 import { routePool } from "./queue-capacity.mjs";
@@ -36,6 +36,8 @@ export function startAttempt(task,prior,policy) {
   if(related && prior.run>run)throw Error("cycle_run_regressed");
   const returns=related ? prior.returns+Number(prior.phase==="observing" || prior.phase==="repair") : 0;
   return {version:journalVersion,policy:policy.digest,id:task.id,worker,run,contract:task.admission.brief_sha256,
+    ...(related && (prior.supplied_input || prior.seen_input) ?
+      {seen_input:prior.supplied_input??prior.seen_input} : {}),
     ...(related && prior.empty_streak ? {empty_streak:prior.empty_streak} : {}),
     ...(related && prior.empty_output ? {empty_output:prior.empty_output} : {}),
     ...(related && prior.fault ? {fault:prior.fault,fault_streak:prior.fault_streak} : {}),
@@ -158,16 +160,18 @@ export function beforeBuildChannel(policy,owner,root=fileURLToPath(new URL("./da
 // Match a verified external prerequisite to exactly one independent producer.
 // A witness is a scheduling hint, not an extra ownership grant or a merge.
 // Never introduce a cycle or wait for an excluded/manual project.
-export function inputProducer(task,state,queue,waiting=()=>undefined) {
-  const input=state.required_input;
+export function inputProducer(task,state,queue,waiting=()=>undefined,links=[]) {
+  const input=inputPath(state.required_input);
+  const provider=inputEdge(task,state,queue,links);
   // A current structured refusal may name the missing fix rather than its
   // path. This hint must also match an actual read-only edge in the plan.
   const names=new Set(typeof state.blocker==="string" ? state.blocker.match(/[a-zA-Z0-9_-]+/g) : []);
-  const inputs=new Set((task.read_paths??[]).filter(p=>!task.owned_paths?.includes(p)));
-  if(input ? !inputs.has(input) : !names.size || !inputs.size)return;
+  const inputs=inputFiles(task);
+  if(state.required_input ? !inputs.has(input) : !provider && (!names.size || !inputs.size))return;
   const same=queue.tasks.filter(t=>t!==task && !t.manual_check && t.cwd && native(t.cwd)===native(task.cwd) &&
     ["deferred","pending","running","issuing","done","blocked","failed"].includes(t.status) &&
-    (input ? t.owned_paths?.includes(input) : names.has(t.id) && t.owned_paths?.some(p=>inputs.has(p))));
+    (provider ? t===provider : (input || names.has(t.id)) &&
+      t.owned_paths?.some(p=>input?inputPath(p)===input:inputs.has(inputPath(p)))));
   if(same.length!==1)return;
   const byId=new Map(queue.tasks.map(t=>[t.id,t]));
   const seen=new Set(),stack=[same[0]];
@@ -218,6 +222,7 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
   if(!policy || policy.mode!=="auto")return;
   if(!slots || !control || !wake || wake.independent)throw Error("autonomous_owner_required");
   const directory=privateDir(file+".cycle");
+  const links=inputLinks(file,policy.digest);
   let screening;
   function unavailable(error){
     owner.check();
@@ -387,8 +392,8 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
       pending=true;
       if((state.phase==="repair" || state.phase==="diagnose") &&
           (state.required_input || state.blocker || state.waiting_for)){
-        const receipt=inputReceipt(task,state,queue);
-        const producer=!receipt && !state.supplied_input && inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for);
+        const receipt=inputReceipt(task,state,queue,links);
+        const producer=!receipt && !state.supplied_input && inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for,links);
         if(producer && !wake.explicitHold?.(producer)){
           if(state.waiting_for!==producer.id)save(task,{...state,waiting_for:producer.id});
           continue;
