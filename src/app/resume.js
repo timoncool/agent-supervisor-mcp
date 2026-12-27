@@ -55,7 +55,7 @@ async function refreshAcceptance(task, session, acceptance) {
 
 // Moves the worktree onto a newer base before the worker continues. A conflict
 // is thrown back with the details and no worker is started.
-async function rebaseBeforeResume(task, rebaseOnto) {
+async function rebaseBeforeResume(task, rebaseOnto, returnConflict) {
   if (ACTIVE_STATUSES.has(task.status) || processes.has(task.id)) {
     throw coded("worker_active", `task ${task.id} is still ${task.status}; wait for it to settle (or cancel it) before rebasing its worktree`);
   }
@@ -66,7 +66,7 @@ async function rebaseBeforeResume(task, rebaseOnto) {
   } catch {
     throw coded("invalid_rebase_onto", `rebase_onto "${rebaseOnto}" does not resolve to a commit in ${task.project_root}`);
   }
-  const rebase = rebaseWorktree(task, ontoCommit);
+  const rebase = rebaseWorktree(task, ontoCommit, { returnConflict });
   if (rebase.error) throw coded(rebase.error, rebase.reason, rebase);
   if (rebase.noop || rebase.base_commit === task.base_commit) return { task, rebase };
   const moved = { ...task, base_commit: rebase.base_commit, updated_at: new Date().toISOString() };
@@ -88,7 +88,7 @@ async function resumeCwd(task) {
   throw coded("workspace_missing", `the directory task ${task.id} ran in (${task.cwd}) no longer exists; dispatch a new worker instead of resuming`);
 }
 
-async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
+async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance, returnConflict }) {
   const session = claimed.session_id ? await getSession(claimed.session_id) : null;
   if (session?.approval_state === "waiting_user") throw coded("session_waiting_user", "session is waiting for user approval; do not resume");
   let task = await refreshAcceptance(claimed, session, acceptance);
@@ -99,7 +99,13 @@ async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
   }
   await ensureTaskWorktree(task);
   let rebase = null;
-  if (rebaseOnto) ({ task, rebase } = await rebaseBeforeResume(task, rebaseOnto));
+  if (rebaseOnto) ({ task, rebase } = await rebaseBeforeResume(task, rebaseOnto, returnConflict));
+  if (rebase?.conflict_draft) {
+    prompt = "Resolve the conflict markers in your private draft before addressing the review. " +
+      "The first side is the updated base; the second is your prior work. Preserve both requirements. " +
+      "Only edit owned files, do not use Git to resolve, and leave no markers. Files: " +
+      JSON.stringify(rebase.conflict_draft) + "\n" + prompt;
+  }
 
   const cwd = await resumeCwd(task);
   const runner = getRunner(task.worker);
@@ -119,7 +125,10 @@ async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
   return rebase ? { ...started.record, rebase } : started.record;
 }
 
-export async function resumeCodexWorker({ taskId, prompt, expectedRun, rebaseOnto = null, acceptance = undefined, context = undefined }) {
+export async function resumeCodexWorker({ taskId, prompt, expectedRun, rebaseOnto = null, acceptance = undefined,
+  context = undefined, returnConflict = false }) {
+  if (returnConflict && (!Number.isSafeInteger(expectedRun) || expectedRun < 1 || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(rebaseOnto) ||
+      acceptance !== undefined)) throw coded("invalid_conflict_return", "conflict return needs an exact run, commit and the original checks");
   if (!prompt || typeof prompt !== "string") throw new Error("prompt is required");
   let task = await getTask(taskId);
   if (!task) throw new Error(`task not found: ${taskId}`);
@@ -148,7 +157,7 @@ export async function resumeCodexWorker({ taskId, prompt, expectedRun, rebaseOnt
       }
       task = context === undefined ? current : { ...current, input_context: { ...current.input_context, context } };
     }
-    return await resumeClaimed(task, { prompt, rebaseOnto, acceptance });
+    return await resumeClaimed(task, { prompt, rebaseOnto, acceptance, returnConflict });
   } finally {
     await releaseTaskRun(taskId, claim);
   }

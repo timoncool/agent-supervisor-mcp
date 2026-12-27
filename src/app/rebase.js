@@ -6,7 +6,7 @@ import { git, gitTail, lines } from "./landing.js";
 import { runGit } from "../infra/git.js";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 function conflictFiles(cwd) {
   try {
@@ -207,10 +207,80 @@ function popOntoNewBase({ cwd, base, head }, ontoCommit, draft) {
   }
 }
 
-export function rebaseWorktree(task, ontoCommit) {
+// This is an opt-in return to the same author, not a merge or an approval.
+// Only handle clean, committed edits to existing owned, ordinary text files.
+// A private safety ref survives process failure. Never create a commit with
+// conflict markers and never apply a patch to the integration branch.
+function conflictDraft(task, start, target) {
+  const { cwd, base, head } = start;
+  const read = args => git(cwd, args).trim();
+  const branch = "refs/heads/worker/" + task.id;
+  const clean = () => read(["symbolic-ref", "HEAD"]) === branch &&
+    read(["rev-parse", "HEAD"]) === head && !read(["status", "--porcelain=v1", "--untracked-files=all"]);
+  if (task.workspace_kind !== "git_worktree" || !task.project_root || !task.owned_paths?.length ||
+      !Array.isArray(task.acceptance) || !task.acceptance.includes("git diff --check") || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(target) ||
+      base !== task.base_commit || !clean() || read(["merge-base", "--all", target, head]) !== base ||
+      read(["rev-parse", "--absolute-git-dir"]) === read(["rev-parse", "--path-format=absolute", "--git-common-dir"])) return null;
+  const owned = new Set(task.owned_paths.map(p => relative(task.project_root, resolve(task.project_root, p)).replaceAll("\\", "/")));
+  let parts;
+  try {
+    git(cwd, ["merge-tree", "--write-tree", "--name-only", "-z", "--no-messages", target, head]);
+    return null; // normal replay is still the default
+  } catch (failure) {
+    if (failure.status !== 1 || failure.signal || !failure.stdout) return null;
+    parts = String(failure.stdout).split("\0");
+  }
+  const tree = parts.shift();
+  if (parts.pop() !== "" || !parts.length || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(tree)) return null;
+  const edits = (a, b) => git(cwd, ["diff", "--no-ext-diff", "--no-renames", "--raw", "--no-abbrev", "-z", a, b]).split("\0");
+  const files = (a, b) => {
+    const items = edits(a, b);
+    if (items.pop() !== "" || !items.length || items.length % 2) return null;
+    const names = new Set();
+    for (let i = 0; i < items.length; i += 2) {
+      if (!/^:100644 100644 [0-9a-f]+ [0-9a-f]+ M$/.test(items[i]) || !owned.has(items[i + 1])) return null;
+      names.add(items[i + 1]);
+    }
+    return names;
+  };
+  const original = files(base, head), draft = files(target, tree);
+  if (!original || !draft || [...draft].some(path => !original.has(path))) return null;
+  for (const path of parts) {
+    if (!draft.has(path)) return null;
+    const bytes = git(cwd, ["cat-file", "blob", tree + ":" + path], { encoding: "buffer", maxBuffer: 16 << 20 });
+    if (bytes.includes(0) || !bytes.includes("<<<<<<< " + target) || !bytes.includes(">>>>>>> " + head)) return null;
+  }
+  const backup = "refs/worktree/supervisor-return/" + head;
+  if (read(["for-each-ref", "--format=%(objectname)", backup]) !== head)
+    git(cwd, ["update-ref", backup, head, "0".repeat(head.length)]);
+  if (!clean()) throw new Error("worker changed before conflict return");
+  // A two-tree checkout refuses intervening local edits. CAS the branch only
+  // after a successful checkout. Restore the previous index on any failure.
+  git(cwd, ["read-tree", "-m", "-u", head, tree]);
+  try {
+    git(cwd, ["read-tree", target]);
+    git(cwd, ["update-ref", branch, target, head]);
+  } catch (error) {
+    git(cwd, ["read-tree", tree]);
+    git(cwd, ["read-tree", "-m", "-u", tree, head]);
+    throw error;
+  }
+  return { ok: true, base_commit: target, head: target, previous_head: head, replayed: 0,
+    conflict_draft: parts, backup, draft_tree: tree };
+}
+
+export function rebaseWorktree(task, ontoCommit, { returnConflict = false } = {}) {
   const start = rebaseStart(task, ontoCommit);
   if (start.error || start.noop) return start;
   const { cwd, base, head } = start;
+  if (returnConflict) {
+    try {
+      const draft = conflictDraft(task, start, ontoCommit);
+      if (draft) return draft;
+    } catch (error) {
+      return { error: "rebase_failed", reason: "could not prepare a private conflict draft: " + gitTail(error), base_commit: base, head };
+    }
+  }
   const split = splitByPatch(cwd, base, ontoCommit, head);
   if (split.error) return split;
   const stash = stashEdits(cwd, base, head);

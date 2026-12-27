@@ -137,7 +137,7 @@ description: Codex System и Agent Supervisor. По явной просьбе «
 | 主线程挂了 | worker 的独立进程会继续记录日志、状态和验收。新窗口用 `find_works` 按 session 接回 |
 | worker 变 `lost` | 确实中断才 `resume_worker`；worktree、改动和线程都保留 |
 | worker 变 `timed_out` | 时间预算用完被停掉，不会自动重试。先看已有改动；`run_time_limit` 可以 `resume_worker`（每轮重新计时），`total_time_limit` 只能 `followup_of` 带新 `limits` 接续 |
-| worktree 落后主线 | `resume_worker` 带 `rebase_onto: "HEAD"` |
+| worktree 落后主线 | `resume_worker` 带 `rebase_onto: "HEAD"`。仅需原作者处理自有文本冲突时用完整 SHA、`expected_run`、`return_conflict: true`，保留原验收与 `git diff --check`；草稿须重新验证 |
 | worker 失败 | 先看 `failure`：`source` 是 `auth`（登录或 key，重试没用）、`provider`（上游，`retryable` 为 true 就等一会再 resume）、`runner_config`（配置或模型名）、`workspace_setup`、`model_output`、`acceptance`、`time_limit`、`worker_process`。进程非零退出时 `failure.detail` 是它 stderr 的最后一行 |
 | worktree 被清掉了 | `get_worker_diff` 直接读分支，不重建目录；需要继续工作时用 `resume_worker` 恢复 |
 

@@ -137,7 +137,7 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 |---|---|
 | `preflight_worker` | Runs a short environment probe before dispatch; this also uses model tokens |
 | `create_worker` | Starts one worker on one task in its own worktree: files it may change, acceptance, model, effort |
-| `resume_worker` | Continues the same worker session with review notes; can rebase it onto newer code first |
+| `resume_worker` | Continues the same worker with feedback; can rebase first or return a private text conflict for repair |
 | `cancel_worker` | Stops a worker or its acceptance run; its worktree and changes stay |
 | `poll_workers` | Compact table of every worker, then only what changed since the last cursor |
 | `wait_workers` | Waits until the given workers finish, 60 s by default |

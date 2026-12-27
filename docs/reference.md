@@ -22,7 +22,7 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 |---|---|---|
 | `preflight_worker` | `cwd`, `probe_commands`, `acceptance`, `owned_paths`, `title`, `runner`, `model`, `reasoning_effort`, `workspace`, `sandbox`, `context`, `limits` | 带 `probe_commands`：用和目标 worker 相同的 workspace、sandbox、守卫起一个短 probe，返回它的 id。只带 `acceptance`：立刻在 `cwd` 里跑这些验收命令并返回结果，不建 worker |
 | `create_worker` | `task`, `cwd`, **`owned_paths`**, **`goal`**, `title`, `followup_of`, `depends_on`, `preflight_id`, `runner`, `model`, `reasoning_effort`, `session`, `workspace`, `sandbox`, `context`, `acceptance`, `limits` | 派一路。带 `followup_of` 时从那路的分支接着干，没给的参数沿用它的，此时 `cwd`、`owned_paths`、`goal` 可省。`runner` 选 CLI：`codex`（默认）或 `claude`，各自能力见 [runner.md](runner.md) |
-| `resume_worker` | `task_id`, `prompt`, `rebase_onto`, `context_files`, `acceptance` | 接同一个会话继续跑。`rebase_onto` 先把 worktree 挪到新的提交上，冲突原样退回、不起 worker |
+| `resume_worker` | `task_id`, `prompt`, `expected_run`, `rebase_onto`, `return_conflict`, `context_files`, `acceptance` | 同会话继续。默认变基冲突则中止。`return_conflict: true` 需指定轮次和完整目标 SHA，不可替换验收。仅限干净工作树上已提交的自有普通文件修改，原验收必须含 `git diff --check`。旧提交保留备份，冲突标记只出现在原作者工作树的未暂存草稿，必须重新检查，不能直接合并。 |
 | `cancel_worker` | `task_id` | 终止 worker 或它正在跑的验收。worktree 和已有改动保留 |
 | `poll_workers` | `cursor`, `status`, `limit` | 不带 `cursor`：全部 worker 的状态表（封顶 7000 字节）加一个 `next_cursor`，只读。带 `cursor`：只返回这之后的变化，并顺带恢复一次已死的第一轮、清掉可清的 worktree |
 | `wait_workers` | `task_ids`, `mode`, `timeout_ms`, `allow_long_wait`, `emit_progress`, `compact`, `include_events`, `event_limit`, `poll_ms` | 等到结算，单次最多 60 秒。返回 `timeout_capped` 和 `termination_reason` |
