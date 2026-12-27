@@ -122,10 +122,10 @@ test("passed stale host is a checkout reservation, not an implicit landed depend
   a.resources=b.resources=["accelerator"];
   assert(collision({}));
   delete a.resources; delete b.resources;
-  for(const scenario of ["worker_timed_out","worker_failed","acceptance_failed","no_work","stale_no_work","red_no_work"]){
-    const red=scenario==="red_no_work";
-    const error=red || scenario==="stale_no_work"?"no_work":scenario;
-    const empty=error==="no_work";
+  for(const scenario of ["worker_timed_out","worker_failed","acceptance_failed","no_work","stale_no_work","red_no_work","two_stall","red_two_stall"]){
+    const red=scenario.startsWith("red_");
+    const error=scenario.replace(/^(red_|stale_)/,"");
+    const empty=error==="no_work" || error==="two_stall";
     const tested=empty || error==="acceptance_failed";
     const status=tested?"completed":error==="worker_failed"?"failed":"timed_out";
     const checks=red?{run:2,status:"failed",passed:false}:empty?{run:2,status:"passed",passed:true,stale:scenario==="stale_no_work"}:

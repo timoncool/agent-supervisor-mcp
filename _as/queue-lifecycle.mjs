@@ -19,6 +19,11 @@ export function startAttempt(task,prior,policy) {
   const related=prior?.version===journalVersion && prior.id===task.id && prior.worker===worker &&
     prior.contract===task.admission.brief_sha256 && prior.policy===policy.digest;
   if(related && prior.run===run){
+    // Revalidate the whole chain once. The old refusal happened before
+    // resume_worker, so the original issue and the run must stay pinned.
+    if(prior.phase==="escalated" && prior.failed_stage==="repair" && prior.reason==="context_changed" &&
+       prior.issue && prior.errors>=policy.retries && !prior.rechecked_input_chain)
+      return {...prior,phase:"repair",after:0,errors:policy.retries-1,rechecked_input_chain:true};
     // Old dispatchers charged changed input errors to the author's repair
     // budget and overwrote the findings. No new run was started. Recover
     // the exact attempt from SQL/review once, retaining the old failure.
@@ -93,7 +98,12 @@ export function advanceCycle(previous,result,policy,now=Date.now()) {
   // immediately drop the delay. A transport retry never spends this budget.
   if(state.phase==="repair" && (old.phase==="review" || old.phase==="prepare") &&
       /^(?:Acceptance: |integration_failed\n|outside_owned_paths\b)/m.test(reason)) {
-    state.fault=digest(reason.replace(/\r\n/g,"\n").replace(/\b\d+(?:\.\d+)?\s*(ms|seconds?)\b/g,"<$1>"));
+    // Only normalize Vitest's own paired footer below the result totals.
+    // Keep assertion text, command, counts and original evidence intact.
+    const signature=reason.replace(/\r\n/g,"\n").replace(
+      /^([ \t]*Test Files[ \t]+[^\n]+\n[ \t]*Tests[ \t]+[^\n]+)\n[ \t]*Start at[ \t]+\d{2}:\d{2}:\d{2}\n[ \t]*Duration[ \t]+\d+(?:\.\d+)?s \((?:[a-z]+ \d+(?:\.\d+)?%(?:, )?)+\)[ \t]*$/gm,
+      "$1");
+    state.fault=digest(signature.replace(/\b\d+(?:\.\d+)?\s*(ms|seconds?)\b/g,"<$1>"));
     state.fault_streak=old.fault===state.fault ? (old.fault_streak??0)+1 : 1;
   }else if(old.phase==="review" && state.phase==="repair" && (change.reviewed?.tree || change.rejected_tree)){
     // Changing words in a review is not progress when the submitted Git

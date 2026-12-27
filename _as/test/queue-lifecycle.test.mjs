@@ -114,6 +114,19 @@ test("a rejected author can pick up a clean sibling landing without another turn
   assert.equal(reviewedRepairBase({...job,reviewed:{...pin,tree:hash}},row,brief,project),undefined);
   const overlap=commit(main,"0.js","overlap");
   assert.equal(select(),undefined);
+  const stale={...task,result:{...task.result,error:"acceptance_stale_base"}};
+  const pending={...job,reviewed:undefined};
+  writeFileSync(join(work,"0.js"),"author draft");
+  const fromOld=await cycleAction(pending,{context:()=>({row,brief,task:stale,root:project}),cli:(tool,args)=>{
+    assert.equal(tool,"resume_worker");assert.equal(args.expected_run,1);
+    assert.equal(args.rebase_onto,overlap);assert.match(args.prompt,/older base/);
+    assert.equal(args.return_conflict,undefined);
+    return {error:"rebase_conflict"};
+  }});
+  assert.equal(fromOld.return_conflict,true);
+  assert.equal(g(work,"diff","--name-only"),"0.js");
+  await assert.rejects(cycleAction(pending,{context:()=>({row,brief:{...brief,task:"stay at "+base},task:stale,root:project}),
+    cli:()=>assert.fail("pinned base")}),/brief_pinned_base/);
   const supplied={...job,reviewed:undefined,supplied_input:{id:"producer",head:sibling}};
   assert.equal(requiredRepairBase(supplied,row,brief,project),overlap);
   const issued=await cycleAction(supplied,{context:()=>({row,brief,task,root:project}),cli:(tool,args)=>{
@@ -1082,6 +1095,28 @@ test("progress without a result still fails closed on IPC close or thread exit",
   }
 });
 
+test("Vitest footer timing does not reset the same host failure after diagnosis",t=>{
+  const {task,policy}=fixture(t);
+  let state=startAttempt(task,null,policy);
+  const failure=(n,detail="expected 1, got 0")=>({phase:"repair",reason:
+    "Acceptance: failed\nnpm.cmd --prefix frontend test -- tests/sourceNotes.test.ts\n"+detail+
+    "\n Test Files  1 failed | 5 passed (6)\n      Tests  10 failed | 295 passed (305)\n"+
+    "   Start at  15:0"+n+":14\n   Duration  23.0"+n+"s (tests 8"+n+"%, import 7%, environment 6%, transform 1%)"});
+  for(let n=1;n<=5;n++){
+    let next=advanceCycle(state,failure(n),policy,100);
+    assert.equal(next.fault_streak,n);
+    assert.equal(next.reason,failure(n).reason);
+    if(next.phase==="diagnose")next=advanceCycle(next,{phase:"repair",reason:"advice",diagnosed_at:next.returns,diagnoses:1},policy,100);
+    if(n===5){
+      assert.ok(next.after>100);
+      assert.equal(advanceCycle(state,failure(n,"expected 1, got 2"),policy,100).after,0);
+      assert.equal(advanceCycle(state,failure(n,"Start at  15:01:11"),policy,100).fault_streak,1);
+      assert.equal(advanceCycle(state,{...failure(n),reason:failure(n).reason.replace("10 failed","9 failed")},policy,100).fault_streak,1);
+    }
+    state=startAttempt({...task,run:n+1},advanceCycle(next,{phase:"observing"},policy),policy);
+  }
+});
+
 test("a repeat after diagnosis releases the lease and a different failure has no inherited delay",t=>{
   const {task,policy}=fixture(t);
   let state=startAttempt(task,null,policy);
@@ -1528,4 +1563,93 @@ test("third verified review carries P2/P3 to branch review without skipping host
   row.run_count=5;
   assert.equal((await cycleAction({...at(5),contract:digest("changed")},io)).phase,"repair");
   assert.equal(prepares,1);assert.equal(publishes,1);
+});
+test("a second input refresh needs the exact intermediate blob on the same first-parent chain",t=>{
+  const {row,project,brief,task,policy}=fixture(t);
+  const path=join(project.cwd,"input.txt"),old=Buffer.from("old"),middle=Buffer.from("middle"),tip=Buffer.from("tip");
+  const ref={path,sha256:digest(old)};
+  row.run_count=3;
+  row.input_context=JSON.stringify({context:[{path,sha256:digest(middle)}]});
+  Object.assign(brief,{workspace:{base_ref:hash},context:{files:[ref]},sandbox:{allowed_commands:[]}});
+  writeFileSync(path,tip);
+  const git=(cwd,args)=>{
+    if(args[0]==="rev-parse")return {status:0,stdout:head};
+    if(args[0]==="merge-base")return {status:0};
+    if(args[0]==="--literal-pathspecs"){
+      assert.deepEqual(args.slice(1),["log","--first-parent","--format=%H",hash+".."+head,"--","input.txt"]);
+      return {status:0,stdout:head+"\n"+candidate+"\n"};
+    }
+    assert.equal(args[0],"cat-file");
+    return {status:0,stdout:args[2]===hash+":input.txt"?old:args[2]===head+":input.txt"?tip:middle};
+  };
+  assert.equal(resumeInputs(row,brief,git).rebase_onto,head);
+  assert.throws(()=>resumeInputs({...row,run_count:1},brief,git),/context_changed/);
+  assert.throws(()=>resumeInputs(row,brief,(cwd,args)=>args[0]==="--literal-pathspecs"?{status:0,stdout:head}:git(cwd,args)),/context_changed/);
+  assert.throws(()=>resumeInputs(row,{...brief,task:ref.sha256},git),/context_changed/);
+  assert.throws(()=>resumeInputs(row,{...brief,context:{files:[{...ref,sha256:digest(tip)}]}},git),/context_changed/);
+  writeFileSync(path,"dirty");
+  assert.throws(()=>resumeInputs(row,brief,git),/context_changed/);
+  const past={...startAttempt(task,null,policy),reason:"context_changed",phase:"escalated",failed_stage:"repair",errors:policy.retries,issue:"original"};
+  const recovered=startAttempt(task,past,policy);
+  assert.equal(recovered.phase,"repair");
+  assert.equal(recovered.issue,past.issue);
+  const refused=advanceCycle(recovered,{retry:true,reason:"context_changed"},policy);
+  assert.equal(startAttempt(task,refused,policy).phase,"escalated");
+});
+test("host evidence in diagnosis and return requires an exact current acceptance",async t=>{
+  const {task,policy,row,brief,project}=fixture(t);
+  const saved=JSON.parse(row.acceptance_results);
+  const job={...startAttempt(task,null,policy),phase:"diagnose",returns:3,issue:"npm launcher missing"};
+  for(const [patch,valid] of [[{},true],[{stale:true},false],[{run:2},false],[{checks:[]},false],
+    [{checks:[{command:"other",exit_code:0}]},false],[{checks:[{command:"verify",exit_code:1}]},false]]){
+    row.acceptance_results=JSON.stringify({...saved,...patch});
+    const messages=[];
+    const io={context:()=>({task,brief,row,root:project}),diagnose:(_,d)=>{
+      messages.push(d.reason);return {advice:"inspect the project"};
+    },cli:(name,args)=>{
+      assert.equal(name,"resume_worker");messages.push(args.prompt);
+      return {id:row.id,run_count:2};
+    }};
+    const next=await cycleAction(job,io);
+    assert.equal(next.phase,"repair");
+    assert.equal((await cycleAction({...job,...next},io)).phase,"observing");
+    assert.equal(messages.length,2);
+    for(const m of messages){
+      assert.match(m,/npm launcher missing/);
+      assert.equal(m.includes("Host evidence for r1 on "+row.base_commit),valid);
+    }
+  }
+});
+
+test("alternating author rejection and no-work share backoff only on the same verified draft and base",async t=>{
+  const {task,row,project,brief,events,policy}=fixture(t);
+  const output="b".repeat(64);
+  const evidence={run:1,output_before:output,output_after:output,output_changed:false};
+  const inspect=(delta={},source="author_blocked")=>{
+    const gate={source,verdict:"issues",reason:"requires upstream change",sha256:digest("negative"),
+      request:{worker:row.id,run:1,pid:33,base:hash,tree}};
+    const verdict={status:"failed",passed:false,run:1,checks:[],pre_review:gate,error:"review_before_build: "+gate.reason};
+    const payload=JSON.stringify({type:"supervisor.acceptance",...verdict});
+    return cycleIdentity(task,brief,{...row,run_host_pid:33,run_evidence:JSON.stringify({...evidence,...delta}),
+      acceptance_results:JSON.stringify(verdict)},project,[{...events[0],payload}]);
+  };
+  const first=startAttempt(task,null,policy);
+  const act=current=>cycleAction(first,{context:()=>({row,...current}),cli:()=>assert.fail("no landing")});
+  const late=(base=hash,error)=>cycleIdentity({...task,base_commit:base,result:{...task.result,error}},brief,
+    {...row,base_commit:base,attention_reason:"no_work",run_evidence:JSON.stringify(evidence)},project,events);
+  const early=await act(inspect());
+  assert.equal(early.rejected_tree,tree);
+  assert.ok(early.empty_output);
+  assert.equal(early.empty_output,late().empty_output);
+  assert.notEqual(early.empty_output,late(head).empty_output);
+  assert.equal(late(hash,"acceptance_stale_base").empty_output,undefined);
+  for(const delta of [{run:0},{output_changed:true},{output_before:"a".repeat(64)},{output_before:"bad",output_after:"bad"}])
+    assert.equal(inspect(delta).empty_output,undefined);
+  assert.equal(inspect({},"reviewer").empty_output,undefined);
+  const prior=advanceCycle(first,await act(late()),policy,1);
+  const next=startAttempt({...task,run:2},{...prior,phase:"observing",diagnoses:1,diagnosed_at:1},policy);
+  const again=advanceCycle(next,early,policy,3000);
+  assert.equal(again.empty_streak,2);
+  assert.equal(again.phase,"repair");
+  assert.equal(again.after,123000);
 });

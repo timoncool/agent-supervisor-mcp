@@ -139,7 +139,22 @@ export function checkoutContext(seed,run=git) {
         run(plan.cwd,["merge-base","--is-ancestor",base,head]).status===0,"context_changed");
       launchSnapshot(plan,head,true);
     }
-    requireProof(read(base)===old && read(head)===current,"context_changed");
+    const origin=read(base);
+    requireProof(read(head)===current,"context_changed");
+    if(origin!==old){
+      // An earlier same-author resume may have refreshed this SQL pin
+      // without moving the draft base. Prove all three snapshots instead
+      // of trusting a hash merely because it appears in the last receipt.
+      const first=seed.resumed?.[i];
+      requireProof(first?.path===item.path && first.sha256===origin &&
+        !first.immutable && !constraints.includes(origin),"context_changed");
+      const chain=run(plan.cwd,["--literal-pathspecs","log","--first-parent","--format=%H",base+".."+head,"--",path]);
+      requireProof(chain.status===0 && !chain.error && !chain.signal && typeof chain.stdout==="string","context_changed");
+      const commits=chain.stdout.trim().split(/\r?\n/);
+      requireProof(commits.every(sha) && commits.some(ref=>ref!==head &&
+        run(plan.cwd,["merge-base","--is-ancestor",base,ref]).status===0 &&
+        read(ref)===old),"context_changed");
+    }
     pins.push({index:i,from:old,to:current});
     return {...item,sha256:current};
   });

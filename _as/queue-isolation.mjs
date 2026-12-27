@@ -65,7 +65,7 @@ export function detachedReservation(task) {
   // Stale results remain ineligible for acceptance or explicit dependencies.
   // A retained failing regression can itself require the new producer.
   // This is not a successful delivery; still require the matching SQL receipt below.
-  if(result.error==="no_work")return check?.run===task.run &&
+  if(result.error==="no_work" || result.error==="two_stall")return check?.run===task.run &&
     (check.status==="passed" && check.passed===true || check.status==="failed" && check.passed===false) &&
     (check.stale===undefined || typeof check.stale==="boolean");
   if(result.error==="acceptance_failed")return check?.run===task.run &&
@@ -98,7 +98,7 @@ export function closedRepair(task,row) {
     if(!["no_delivery","acceptance_failed","no_work","two_stall","invalid_report"].includes(error) ||
        row.acceptance_event_count!==1 || !row.acceptance_results)return false;
     const checks=parse(row.acceptance_results);
-    if(error==="no_work"){
+    if(error==="no_work" || error==="two_stall"){
       const receipt=task.result.acceptance;
       return row.exit_code===0 && checks?.run===task.run && receipt?.run===task.run &&
         checks.status===receipt.status && checks.passed===receipt.passed &&
