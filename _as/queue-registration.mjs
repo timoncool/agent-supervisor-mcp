@@ -15,7 +15,75 @@ const unique=items=>[...new Set(items)];
 const hash=row=>digest(JSON.stringify(row));
 const guard=(condition,reason)=>requireProof(condition,"registration_"+reason);
 
-export function aggregate(queue,plan,load) {
+// A failed assignment is never a successful dependency. A reviewed request
+// may redirect an unissued child to a registered continuation. Do NOT rewrite
+// either producer or any worker receipt. Require full coverage of the original
+// task, including reads promoted to writes and integration prerequisites.
+function registeredProducer(row){
+  // A failed host check marks result.blocked; neither that nor older
+  // attempts is a user hold. Explicit restrictions stay on the registration.
+  const {status,result,history,acceptance,error,phase,...record}=row;
+  return !excluded(record) && !result?.issuance_unknown && validId(record.worker_id);
+}
+
+function replacementParent(rows,target,plan,attest) {
+  const spec=plan.replaceParent;
+  const from=rows.get(spec?.from),to=rows.get(spec?.to);
+  guard(from && to && from!==to && from!==target && to!==target &&
+    !plan.insert && !plan.relocate && !plan.sources.length &&
+    Object.keys(plan.inputs).length===1 && !plan.extraReads?.length &&
+    !plan.extraWrites?.length && !plan.extraParents?.length &&
+    target.depends_on.includes(from.id) && !target.depends_on.includes(to.id) &&
+    !target.integration_depends_on?.includes(from.id) &&
+    from.status==="failed" && from.result?.error==="no_delivery" &&
+    from.no_delivery?.run===from.run && from.no_delivery.event_id===spec.event &&
+    Number.isSafeInteger(spec.event) && spec.event>0 && !from.landed_head &&
+    from.worker_id!==to.worker_id && ["running","blocked","done","landed"].includes(to.status) &&
+    [from,to].every(row=>row.cwd===target.cwd && !row.manual_check && !row.issuance_unknown &&
+      registeredProducer(row) && row.run>0 && /^[a-f0-9]{64}$/.test(row.admission?.brief_sha256)) &&
+    spec.source===from.admission.brief_sha256 && spec.successor===to.admission.brief_sha256,"successor");
+  const covers=(have,need)=>Array.isArray(have) && Array.isArray(need) && need.every(value=>have.includes(value));
+  guard(from.owned_paths?.length && from.acceptance?.commands?.length &&
+    covers(to.owned_paths,from.owned_paths) && covers([...to.read_paths,...to.owned_paths],from.read_paths) &&
+    covers(to.acceptance?.commands,from.acceptance.commands) && covers(to.depends_on,from.depends_on) &&
+    covers(to.integration_depends_on??[],from.integration_depends_on??[]),"successor_scope");
+  const seen=new Set(),stack=[to.id];
+  while(stack.length){
+    const id=stack.pop(),row=rows.get(id);
+    guard(row && row!==from && row!==target,"successor_cycle");
+    if(seen.has(id))continue;
+    seen.add(id);
+    stack.push(...row.depends_on??[],...row.integration_depends_on??[]);
+  }
+  guard(attest?.(from,to)===true,"successor_receipt");
+  return target.depends_on.map(id=>id===from.id?to.id:id);
+}
+
+// Check the original lead's refusal and both immutable contracts inside
+// commitHot's compare-and-swap boundary, not from a free-form worker reply.
+export function continuationProof(db,from,to,load) {
+  const receipt=from.no_delivery;
+  const event=db.prepare("SELECT actor,event_type,task_id,run_id,payload FROM task_events WHERE id=?").get(receipt.event_id);
+  guard(event?.actor==="lead" && event.event_type==="lead.escalated" && event.task_id===from.worker_id &&
+    event.run_id==="run-"+from.worker_id+"-"+from.run && equal(parse(event.payload),{type:"lead.escalated",
+      text:"no_delivery:"+from.id+":"+from.run+":"+from.base_commit+":"+receipt.reason,run:from.run}),"successor_refusal");
+  let session;
+  for(const item of [from,to]){
+    const bytes=load(item),brief=parse(bytes);
+    const row=db.prepare("SELECT id,session_id,run_count,project_root,landed_at,cancel_requested_at,acceptance,owned_paths FROM tasks WHERE id=?").get(item.worker_id);
+    guard(row?.id===item.worker_id && row.run_count===item.run && !row.cancel_requested_at &&
+      row.session_id && row.session_id===brief.session?.id && (!session || session===row.session_id) &&
+      resolve(row.project_root)===resolve(item.cwd) && digest(bytes)===item.admission.brief_sha256 &&
+      equal(brief.acceptance?.commands,item.acceptance.commands) && equal(parse(row.acceptance),item.acceptance.commands) &&
+      equal(brief.owned_paths,item.owned_paths) && equal(new Set(parse(row.owned_paths).map(p=>resolve(item.cwd,p))),
+        new Set(item.owned_paths.map(p=>resolve(item.cwd,p)))) &&
+      (item===from?!row.landed_at:brief.task?.includes(from.id) && brief.task.includes(from.worker_id)),"successor_identity");
+    session=row.session_id;
+  }
+  return true;
+}
+
+export function aggregate(queue,plan,load,attest) {
   const {id,sources,inputs,size,extraReads=[],extraWrites=[],extraParents=[],insert}=plan;
   const result=structuredClone(queue);
   if(insert){
@@ -71,7 +139,8 @@ export function aggregate(queue,plan,load) {
   guard(equal([writes.length,reads.length],size),"scope");
   target.owned_paths=writes;
   target.read_paths=reads;
-  target.depends_on=unique([...group.flatMap(t=>t.depends_on).filter(p=>p!==id && !sources.includes(p)),...extraParents]);
+  target.depends_on=plan.replaceParent ? replacementParent(rows,target,plan,attest) :
+    unique([...group.flatMap(t=>t.depends_on).filter(p=>p!==id && !sources.includes(p)),...extraParents]);
   target.phase="ТЗ зарегистрировано: проверка условий допуска";
   if(sources.length) target.merged_from=sources;
   target.registration_digest=hash(plan);
@@ -845,7 +914,7 @@ export function requestRegistration(auth,args) {
   });
 }
 
-export function hotPreview(queue,plans,load,validate=()=>{}){
+export function hotPreview(queue,plans,load,validate=()=>{},attest){
   let next=queue;
   const applied=[];
   for(const plan of plans){
@@ -855,7 +924,7 @@ export function hotPreview(queue,plans,load,validate=()=>{}){
       [id,...sources].every(k=>Object.hasOwn(inputs,k)) &&
       Object.keys(inputs).every(k=>validId(k) && k.startsWith("APP-")) &&
       Object.keys(plan).every(k=>["id","sources","inputs","size","extraReads","extraWrites","extraParents",
-        "insert","preflight_id"].includes(k)),"plan");
+        "insert","preflight_id","replaceParent"].includes(k)),"plan");
     if(insert)guard(!["APP-AMPH-FP8-CUDA","APP-ACPP-NINJA"].includes(id),"plan");
     if(insert)guard(Object.keys(insert).every(k=>["id","brief","cwd","owned_paths","read_paths","depends_on",
       "runner","model","phase","status"].includes(k)) && insert.status==="deferred" &&
@@ -867,7 +936,7 @@ export function hotPreview(queue,plans,load,validate=()=>{}){
         guard(!row.admission_history && !row.merged_into && !row.followup_of && !row.manual_check &&
           !row.control_landing && !row.pre_registration && (!row.merged_from?.length || !sources.length || (id!==row.id && !sources.includes(row.id))),"history");
         return load(row);
-      });
+      },attest);
       // The brief already carries the new footprint. Comparing it with the
       // old target drops every legitimate scope expansion. Validate the
       // projected target and all retargeted children, never the retired IDs.
@@ -1033,7 +1102,10 @@ export function drainRegistrations(auth,queue,owner,io,validate){
           guard(pair && noWorker(db,row.id,queue) && !present(join(auth.file+".approvals",row.id+".json")) &&
             resolve(row.brief)===resolve(auth.file,"../..","briefs",row.id+".json"),"reserved");
           return readFileSync(canonical(row.brief));
-        },row=>validate(auth,row,binding(auth,row,sessions)));
+        },row=>validate(auth,row,binding(auth,row,sessions)),(from,to)=>continuationProof(db,from,to,item=>{
+          guard(binding(auth,item,sessions) && resolve(item.brief)===resolve(auth.file,"../..","briefs",item.id+".json"),"successor_binding");
+          return readFileSync(canonical(item.brief));
+        }));
       };
       const applied=commitHot(auth,owner,queue,inspect);
       result={ok:true,key,applied};

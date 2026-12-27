@@ -10,7 +10,7 @@ import { modelSlots } from "../queue-slots.mjs";
 import { digest, fileReplySync, writerGone, endedBy, git as projectGit } from "../queue-wake.mjs";
 import { fork } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import { reviewedRepairBase, runCycleHelper, checkScreen, recoverScreen, screenNegative, declaredBlocker, requiredInput } from "../queue-cycle-task.mjs";
+import { requiredRepairBase, inputReceipt, checkInputReceipt, reviewedRepairBase, runCycleHelper, checkScreen, recoverScreen, screenNegative, declaredBlocker, requiredInput } from "../queue-cycle-task.mjs";
 import { reviewRoute } from "../routing.mjs";
 import { assertOwner } from "../queue-automation.mjs";
 import { investigateTurn } from "../structured-review.mjs";
@@ -112,8 +112,22 @@ test("a rejected author can pick up a clean sibling landing without another turn
   assert.equal(reviewedRepairBase(job,row,{...brief,task:"must stay at "+base},project),undefined);
   assert.equal(reviewedRepairBase(job,row,brief,{...project,branch:"other"}),undefined);
   assert.equal(reviewedRepairBase({...job,reviewed:{...pin,tree:hash}},row,brief,project),undefined);
-  commit(main,"0.js","overlap");
+  const overlap=commit(main,"0.js","overlap");
   assert.equal(select(),undefined);
+  const supplied={...job,reviewed:undefined,supplied_input:{id:"producer",head:sibling}};
+  assert.equal(requiredRepairBase(supplied,row,brief,project),overlap);
+  const issued=await cycleAction(supplied,{context:()=>({row,brief,task,root:project}),cli:(tool,args)=>{
+    assert.equal(tool,"resume_worker");
+    assert.equal(args.expected_run,1);
+    assert.equal(args.rebase_onto,overlap);
+    assert.match(args.prompt,/Prerequisite producer/);
+    return {id:row.id,run_count:2};
+  }});
+  assert.equal(issued.phase,"observing");
+  assert.throws(()=>requiredRepairBase(supplied,row,{...brief,task:"stay at "+base},project),/brief_pinned_base/);
+  assert.throws(()=>requiredRepairBase({...supplied,supplied_input:{head:workerHead}},row,brief,project),/input_history_changed/);
+  assert.throws(()=>requiredRepairBase(supplied,row,brief,{...project,branch:"other"}),/target_changed/);
+  assert.equal(requiredRepairBase(supplied,{...row,base_commit:overlap},brief,project),undefined);
   commit(main,"0.js","old");
   writeFileSync(join(work,"0.js"),"uncommitted\n");
   assert.equal(select(),undefined);
@@ -682,6 +696,7 @@ test("a repair waits without a slot for the independent prerequisite, then resum
   const cycle=createLifecycle({...init,open:async job=>{
     calls.push(job.phase);
     if(job.phase==="review")return {phase:"repair",required_input:task.read_paths[0],reason:"broken input"};
+    assert.deepEqual(job.supplied_input,{id:"fix",worker:"worker-fix",head,run:2});
     return {phase:"observing",next_run:2};
   }});
   await cycle.tick(queue,budget);await yieldLoop();cycle.collect();
@@ -689,6 +704,9 @@ test("a repair waits without a slot for the independent prerequisite, then resum
   assert.deepEqual(calls,["review"]);
   assert.equal(slots.free,1);
   upstream.status="landed";
+  await cycle.tick(queue,budget);await yieldLoop();
+  assert.deepEqual(calls,["review"]);
+  Object.assign(upstream,{worker_id:"worker-fix",run:2,landed_head:head});
   await cycle.tick(queue,budget);await cycle.drain();
   assert.deepEqual(calls,["review","repair"]);
 });
@@ -1177,4 +1195,26 @@ test("a named prerequisite needs both a structured refusal and an independent ac
   assert.equal(inputProducer(task,state,queue),upstream);
   upstream.status="landed";
   assert.equal(inputProducer(task,state,queue),undefined);
+});
+
+test("a named input can land before the first wait; queue, SQL and the read edge must still agree",t=>{
+  const {task,queue,project}=fixture(t);
+  task.read_paths=["src/input.rs"];
+  const other={id:"producer",run:3,worker_id:"author",status:"landed",cwd:task.cwd,landed_head:head,
+    owned_paths:["src/input.rs"]};
+  queue.tasks.push(other);
+  const job={blocker:"missing prerequisite: producer."};
+  const receipt=inputReceipt(task,job,queue);
+  assert.deepEqual(receipt,{id:"producer",worker:"author",run:3,head});
+  job.supplied_input=receipt;
+  const prior={id:"author",session_id:project.session_id,project_root:task.cwd,run_count:3,landed_head:head,landed_at:"now"};
+  const check=overrides=>checkInputReceipt(task,job,queue,project,()=>({...prior,...overrides}));
+  check();
+  for(const bad of [{id:"wrong"},{session_id:"different"},{run_count:4},{landed_at:null},{landed_head:hash}])
+    assert.throws(()=>check(bad),/input_receipt_changed/);
+  other.status="running";
+  assert.throws(()=>check(),/input_receipt_changed/);
+  other.status="landed";
+  other.owned_paths=["0.js"];
+  assert.equal(inputReceipt(task,job,queue),undefined);
 });

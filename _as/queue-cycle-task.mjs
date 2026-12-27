@@ -215,6 +215,55 @@ async function screenSubmission(job,io,current,verify) {
     ...(findings.length?{reason:findings.map(f=>f.text).join("\n").slice(0,6000)}:{})}};
 }
 
+// A wait can end between owner ticks, or even during a handover. Carry the
+// exact producer through to resume, not merely a boolean "unblocked".
+export function inputReceipt(task,state,queue) {
+  const wanted=state.waiting_for??state.supplied_input?.id;
+  const names=new Set(typeof state.blocker==="string" ? state.blocker.match(/[a-zA-Z0-9_-]+/g) : []);
+  if(!wanted && !names.size)return;
+  const inputs=new Set((task.read_paths??[]).filter(p=>!task.owned_paths?.includes(p)));
+  if(state.required_input && !inputs.has(state.required_input))return;
+  const matches=queue.tasks.filter(t=>t.id!==task.id && (wanted?t.id===wanted:names.has(t.id)) &&
+    !t.manual_check && t.cwd && native(t.cwd)===native(task.cwd) &&
+    t.owned_paths?.some(p=>inputs.has(p) && (!state.required_input || state.required_input===p)));
+  if(matches.length!==1 || matches[0].status!=="landed")return;
+  const p=matches[0];
+  if(!validId(p.id) || !validId(workerId(p)) || !sha(p.landed_head) ||
+      !Number.isSafeInteger(p.run) || p.run<1 || workerId(p)===workerId(task))return;
+  return {id:p.id,worker:workerId(p),run:p.run,head:p.landed_head};
+}
+
+export function checkInputReceipt(task,job,queue,root,load) {
+  const receipt=inputReceipt(task,job,queue);
+  check(receipt && equal(receipt,job.supplied_input),"input_receipt_changed");
+  const upstream=load(receipt.worker);
+  check(upstream?.id===receipt.worker && upstream.run_count===receipt.run &&
+    upstream.landed_at && upstream.landed_head===receipt.head && upstream.session_id===root.session_id &&
+    upstream.project_root && native(upstream.project_root)===native(root.cwd),"input_receipt_changed");
+}
+
+// A fix to a shared input is different from an opportunistic refresh. Even
+// an uncheckpointed rejection must see that input. Keep checkout mutations
+// and conflict handling inside the same expected_run resume transaction.
+export function requiredRepairBase(job,row,brief,root,run=git) {
+  const fix=job.supplied_input;
+  check(job.phase==="repair" && job.run===row.run_count && sha(row.base_commit) && sha(fix?.head) &&
+    brief.workspace?.kind==="git_worktree" && native(root.cwd)===native(brief.cwd) &&
+    root.branch && branchAt(root.cwd,run)===root.branch,"target_changed");
+  const target=run(root.cwd,["rev-parse","--verify","refs/heads/"+root.branch]);
+  const head=target.stdout?.trim();
+  check(!target.signal && !target.error && target.status===0 && sha(head),"target_changed");
+  for(const commit of new Set([row.base_commit,fix.head])){
+    const link=run(root.cwd,["merge-base","--is-ancestor",commit,head]);
+    check(link.status===0 && !link.signal && !link.error,"input_history_changed");
+  }
+  if(head===row.base_commit)return;
+  launchSnapshot(brief,head,true);
+  if(brief.workspace.base_ref!==row.base_commit)
+    launchSnapshot({...brief,workspace:{...brief.workspace,base_ref:row.base_commit}},head,true);
+  return head;
+}
+
 function context(job) {
   const auth=permission(job.file),policy=automationFor(auth);
   check(policy?.mode==="auto" && policy.digest===job.policy,"automation_changed");
@@ -239,6 +288,9 @@ function context(job) {
     const events=db.prepare("SELECT actor,event_type,payload,run_id FROM task_events WHERE task_id=? AND run_id=? AND "+
       "(actor='lead' OR event_type='supervisor.acceptance') ORDER BY seq").all(job.worker,"run-"+job.worker+"-"+job.run);
     const verdict=screen ? checkScreen(job,task,brief,row,root,events) : cycleIdentity(task,brief,row,root,events);
+    if(!verdict.landed && job.phase==="repair" && job.supplied_input)
+      checkInputReceipt(task,job,queue,root,id=>db.prepare(
+        "SELECT id,session_id,run_count,project_root,landed_head,landed_at FROM tasks WHERE id=?").get(id));
     return {task,brief,row,root,...verdict};
   } finally {db.close();}
 }
@@ -549,8 +601,14 @@ export async function cycleAction(job,io={}) {
     const reason=job.issue||current.repair||job.reason;
     check(!!reason,"missing_repair_evidence");
     const payload={...args,prompt:repairPrompt(reason,repairHistory(job)),expected_run:run,...resumeInputs(row,brief,io.git)};
-    if(job.conflict)payload.rebase_onto??=root.branch;
-    if(!payload.rebase_onto){
+    if(job.supplied_input){
+      const base=requiredRepairBase(job,row,brief,root,io.git);
+      check(!payload.rebase_onto || payload.rebase_onto===base,"target_changed");
+      if(base)payload.rebase_onto=base;
+      payload.prompt+="\nPrerequisite "+job.supplied_input.id+" landed at "+job.supplied_input.head+
+        ". Recheck the reported blocker on the updated checkout. Preserve the original ownership and required tests.";
+    }else if(job.conflict)payload.rebase_onto??=root.branch;
+    if(!job.supplied_input && !payload.rebase_onto){
       const base=reviewedRepairBase(job,row,brief,root,io.git);
       if(base){
         payload.rebase_onto=base;

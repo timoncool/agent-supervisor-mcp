@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {aggregate,registerOnAcquire,noWorker,retainService} from "../queue-registration.mjs";
+import {aggregate,continuationProof,registerOnAcquire,noWorker,retainService} from "../queue-registration.mjs";
 import {excluded} from "../deferred-admission.mjs";
 import {digest} from "../queue-wake.mjs";
 
@@ -364,4 +364,56 @@ test("ACPP Ninja inserts only its new deferred identity with a matching isolated
   assert.throws(()=>run({id:"APP-AMPH-BACKBONE"}));
   assert.throws(()=>hotPreview(queue,[plan],()=>Buffer.from(JSON.stringify(doc))),/plan/);
   assert.equal(queue.tasks.length,1);
+});
+
+test("a witnessed continuation only redirects the dependency of a still unissued child",()=>{
+  function prepare(edit=()=>{},proof=()=>true){
+    const {queue,docs}=setup();
+    const [from,to,child]=queue.tasks;
+    Object.assign(from,{status:"failed",worker_id:"original",run:1,base_commit:"a".repeat(40),
+      no_delivery:{run:1,event_id:7,reason:"additional file needed"},result:{error:"no_delivery"},
+      admission:{brief_sha256:"1".repeat(64)},acceptance:{commands:["verify"]}});
+    Object.assign(to,{status:"blocked",worker_id:"replacement",run:2,depends_on:["P"],owned_paths:["A","B"],
+      admission:{brief_sha256:"2".repeat(64)},acceptance:{commands:["verify","verify-extra"]}});
+    child.depends_on=["A","D"];
+    docs.C.task="test-C";
+    edit(from,to,child);
+    const plan={id:"C",sources:[],size:[1,3],inputs:{C:[hash(child),hash(docs.C)]},replaceParent:{
+      from:"A",to:"B",event:7,source:from.admission.brief_sha256,successor:to.admission.brief_sha256}};
+    const run=()=>aggregate(queue,plan,t=>Buffer.from(JSON.stringify(docs[t.id])),proof);
+    return {queue,run,plan,from,to};
+  }
+  const {run,queue,from,to,plan}=prepare();
+  const next=run();
+  assert.deepEqual(next.tasks[2].depends_on,["B","D"]);
+  assert.equal(next.tasks[2].status,"deferred");
+  assert.deepEqual(next.tasks.slice(0,2),queue.tasks.slice(0,2));
+  assert.deepEqual(queue.tasks[2].depends_on,["A","D"]);
+  plan.replaceParent.event++;
+  assert.throws(run,/successor/);
+  assert.throws(prepare(undefined,()=>false).run,/successor_receipt/);
+  for(const mutate of [
+    f=>f.status="done",(f,r)=>r.no_dispatch=true,f=>f.landed_head="a".repeat(40),f=>f.no_delivery.run=3,
+    (f,r)=>r.owned_paths.shift(), (f,r)=>r.read_paths=[],
+    (f,r)=>r.acceptance.commands.shift(), (f,r)=>r.depends_on=[],
+    (f,r)=>r.depends_on.push("A"),(f,r)=>r.integration_depends_on=["C"],
+    (f,r,c)=>c.worker_id="claimed",(f,r,c)=>c.admission={}
+  ])assert.throws(prepare(mutate).run);
+  const event={actor:"lead",task_id:"original",event_type:"lead.escalated",run_id:"run-original-1",
+    payload:JSON.stringify({type:"lead.escalated",text:"no_delivery:A:1:"+from.base_commit+":"+from.no_delivery.reason,run:1})};
+  const load=item=>Buffer.from(JSON.stringify({session:{id:"session"},acceptance:item.acceptance,owned_paths:item.owned_paths,
+    task:item===from?"initial":"continue A from original"}));
+  const rows={};
+  for(const item of [from,to]){
+    item.admission.brief_sha256=digest(load(item));
+    rows[item.worker_id]={id:item.worker_id,run_count:item.run,session_id:"session",project_root:item.cwd,
+      owned_paths:JSON.stringify(item.owned_paths),acceptance:JSON.stringify(item.acceptance.commands)};
+  }
+  const db={prepare:()=>({get:id=>id===7?event:rows[id]})};
+  const prove=()=>continuationProof(db,from,to,load);
+  assert.equal(prove(),true);
+  rows.replacement.run_count++;
+  assert.throws(prove,/identity/);
+  event.actor="worker";
+  assert.throws(prove,/refusal/);
 });

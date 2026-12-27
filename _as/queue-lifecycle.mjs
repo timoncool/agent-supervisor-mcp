@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { managedAttempt, openCycleJob } from "./queue-cycle-task.mjs";
+import { managedAttempt, openCycleJob, inputReceipt } from "./queue-cycle-task.mjs";
 import { digest, native, present, privateDir, read, workerId } from "./queue-wake.mjs";
 import { unlockPressure } from "../src/domain/unlock-order.js";
 import { routePool } from "./queue-capacity.mjs";
@@ -387,15 +387,20 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
       pending=true;
       if((state.phase==="repair" || state.phase==="diagnose") &&
           (state.required_input || state.blocker || state.waiting_for)){
-        const producer=inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for);
+        const receipt=inputReceipt(task,state,queue);
+        const producer=!receipt && !state.supplied_input && inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for);
         if(producer && !wake.explicitHold?.(producer)){
           if(state.waiting_for!==producer.id)save(task,{...state,waiting_for:producer.id});
           continue;
         }
-        if(state.waiting_for){
-          const supplied=queue.tasks.some(item=>item.id===state.waiting_for && item.status==="landed");
+        if(state.waiting_for && !receipt && queue.tasks.some(t=>t.id===state.waiting_for && t.status==="landed"))
+          continue; // incomplete landing, never send the old checkout back
+        if(state.waiting_for || receipt && !state.supplied_input){
           delete state.waiting_for;
-          if(supplied && state.phase==="diagnose" && state.issue)state.phase="repair";
+          if(receipt){
+            state.supplied_input=receipt;
+            if(state.phase==="diagnose" && state.issue)state.phase="repair";
+          }
           state.after=0;
           save(task,state);
         }
