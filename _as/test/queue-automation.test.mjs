@@ -414,3 +414,61 @@ test("only a matching, expired unsent preflight can be replaced with a fresh gua
   auth.restricted.set("feature",{});
   assert.throws(()=>refresh());
 });
+
+test("registered PowerShell scripts bind a read-only local file, never shell text or a probe",t=>{
+  const {cwd,plan,parse,doc}=scope(t);
+  mkdirSync(join(cwd,"scripts"));
+  const file=join(cwd,"scripts","check.ps1");
+  writeFileSync(file,"throw 'audit must not run me'");
+  const script="pwsh -NoProfile -File scripts/check.ps1";
+  const version='pwsh -NoProfile -Command "$PSVersionTable.PSVersion.ToString()"';
+  assert.throws(()=>parse(script));
+  plan.sandbox.allowed_commands.push(script,version);
+  assert.deepEqual(parse(script).paths,[file]);
+  assert.deepEqual(parse(version).paths,[]);
+  for(const cmd of [version+"; exit",script+" -Command x",script+"; exit",script.replace("scripts/","../"),
+    script.replace("check","missing"),script.replace("scripts/","C:/local/")]){
+    plan.sandbox.allowed_commands.push(cmd);
+    assert.throws(()=>parse(cmd));
+  }
+  doc.refresh.probe_commands.push(script);
+  assert.throws(()=>parse(script),/probe_commands_not_allowed/);
+  doc.refresh.probe_commands.pop();
+  plan.owned_paths.push("scripts/check.ps1");
+  assert.throws(()=>parse(script),/unsafe_script_input/);
+  const owned="pwsh -NoProfile -File scripts/test-feature.ps1";
+  plan.sandbox.allowed_commands.push(owned);
+  plan.owned_paths.push("scripts/test-feature.ps1");
+  assert.throws(()=>parse(owned),/unsafe_script_input/);
+  plan.acceptance={commands:[owned]};
+  assert.deepEqual(parse(owned),{paths:[join(cwd,"scripts","test-feature.ps1")],allowFutureTests:true});
+});
+
+test("project tsc requires a registered package mount and an exact project input",t=>{
+  const {cwd,plan,parse}=scope(t);
+  const cmd="ui/node_modules/.bin/tsc.cmd -p ui/tsconfig.app.json --incremental false";
+  plan.sandbox.allowed_commands.push(cmd);
+  assert.throws(()=>parse(cmd));
+  plan.workspace={setup:{links:[{path:"ui/node_modules",source:join(cwd,"unsafe","node_modules")}]}};
+  assert.throws(()=>parse(cmd));
+  plan.workspace.setup.links[0].source="ui/node_modules";
+  assert.deepEqual(parse(cmd).paths,["tsconfig.app.json","package.json","package-lock.json"].map(p=>join(cwd,"ui",p)));
+  for(const x of [cmd.replace("ui/tsconfig","other/tsconfig"),cmd.replace("-p ","-p ../"),cmd+" --outDir elsewhere"]){
+    plan.sandbox.allowed_commands.push(x);
+    assert.throws(()=>parse(x));
+  }
+});
+
+test("only the acceptance contract can specify literal libtest skips",t=>{
+  const {plan,parse,doc}=scope(t);
+  const cmd="cargo test --locked --offline --test pair -- --skip first --skip other::test";
+  assert.throws(()=>parse(cmd));
+  plan.acceptance={commands:[cmd]};
+  assert.deepEqual(parse(cmd).paths,[]);
+  for(const x of [cmd+" --skip",cmd+" --skip ../private",cmd+" --skip --nocapture"]){
+    plan.acceptance.commands.push(x);
+    assert.throws(()=>parse(x));
+  }
+  doc.refresh.probe_commands.push(cmd);
+  assert.throws(()=>parse(cmd));
+});

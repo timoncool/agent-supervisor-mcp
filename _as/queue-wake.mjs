@@ -549,7 +549,8 @@ export function fileReplySync(exe,args,options={},run=spawnSync) {
     const reply=run(exe,args,{...rest,windowsHide:true,stdio:[stdin,out,err]});
     const stdout=capture(out),stderr=capture(err);
     return {...reply,stdout,stderr,output:[null,stdout,stderr]};
-  } finally {
+  } finally { dispose(); }
+  function dispose() {
     let failure;
     for(const {fd,path} of handles) {
       try { closeSync(fd); } catch(error) { failure??=error; }
@@ -670,9 +671,9 @@ export function projectTip(cwd,io) {
     const result=(io.git ?? git)(root,["rev-parse","--show-toplevel","HEAD","--symbolic-full-name","HEAD"]);
     requireProof(gitSucceeded(result) && !result.truncated && !result.stderr?.length &&
       typeof result.stdout==="string","landing_git_unverified");
-    const match=/^([^\r\n\0]+)\r?\n([a-f0-9]{40})\r?\nrefs\/heads\/([^\x00-\x20\x7f]+)\r?\n$/.exec(result.stdout);
+    const match=/^([^\r\n\0]+)\r?\n([a-f0-9]{40})\r?\nrefs\/heads\/([^\r\n\x7f]+)\r?\n$/.exec(result.stdout);
     requireProof(match && match[0]===result.stdout && native(match[1])===root && sha(match[2]) &&
-      text(match[3]),"landing_branch_mismatch");
+      text(match[3]) && [...match[3]].every(c=>c.charCodeAt(0)>32),"landing_branch_mismatch");
     return {head:match[2],branch:match[3],call};
   }
   const head=call(["rev-parse","HEAD"]);
@@ -879,7 +880,7 @@ function manualDelta(call,{base,worker,head},rawBatch) {
   requireProof(names.length>1 && names.at(-1)===0 && Buffer.from(list).equals(names),"invalid_manual_paths");
   const paths=list.slice(0,-1).split("\0");
   requireProof(new Set(paths.map(path=>path.toLowerCase())).size===paths.length &&
-    paths.every(path=>!/[\\:\x00-\x1f\x7f*"<>?|\ufffd]/.test(path) &&
+    paths.every(path=>[...path].every(c=>c.charCodeAt(0)>=32) && !/[\\:\x7f*"<>?|\ufffd]/.test(path) &&
       path.split("/").every(part=>part && !/[. ]$/.test(part) &&
         !/^(?:\.git|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))),"invalid_manual_paths");
 

@@ -397,7 +397,36 @@ export function launchSnapshot(plan,head,moving=false) {
   return {...plan,...(stamped?{task:"База "+head+"."+body}:{}),workspace:{...workspace,base_ref:head}};
 }
 
+// Recognise literal, already registered invocations. This parser never
+// runs a command. In particular a script cannot become a checkout probe.
+function registeredTool(command,plan,approved) {
+  if(command==='pwsh -NoProfile -Command "$PSVersionTable.PSVersion.ToString()"')
+    return {paths:[],allowFutureTests:false};
+  const script=/^pwsh(?:\.exe)? -NoProfile -File ((?:[\w-]+\/)+[\w.-]+\.ps1)$/.exec(command);
+  const tsc=/^((?:[\w-]+\/)*)node_modules\/\.bin\/tsc(?:\.cmd)? -p ((?:[\w-]+\/)*tsconfig(?:\.[\w-]+)*\.json) --incremental false$/.exec(command);
+  if(!script && !tsc)return;
+  requireProof(plan.sandbox?.allowed_commands?.includes(command),"unresolved_command_input");
+  requireProof(!approved.refresh.probe_commands.includes(command),"probe_commands_not_allowed");
+  if(script){
+    const path=safeInputPath(plan.cwd,script[1]);
+    const owned=plan.owned_paths.some(p=>resolve(plan.cwd,p)===path);
+    const test=owned && /\/test-[\w.-]+\.ps1$/.test(script[1]) && plan.acceptance?.commands?.includes(command);
+    requireProof(test || !owned && lstatSync(path,{throwIfNoEntry:false})?.isFile(),"unsafe_script_input");
+    return {paths:[path],allowFutureTests:!!test};
+  }
+  // The tool comes from the isolated npm mount, not an executable in
+  // the checkout. Bind both manifests as well as the exact project.
+  const [,dir,project]=tsc,mount=dir+"node_modules";
+  requireProof(project.slice(0,project.lastIndexOf("/")+1)===dir &&
+    plan.workspace?.setup?.links?.some(link=>link.path===mount && link.source===mount),
+    "unresolved_command_input");
+  return {paths:[project,dir+"package.json",dir+"package-lock.json"].map(p=>safeInputPath(plan.cwd,p)),
+    allowFutureTests:false};
+}
+
 export function commandInputs(command, plan, approved) {
+  const registered=registeredTool(command,plan,approved);
+  if(registered)return registered;
   requireProof(!/[\r\n\0$&|;<>\x60*?%]/.test(command), "unresolved_command_input");
   const words = [];
   const token = /\s*(?:"([^"]+)"|'([^']+)'|([^\s'",]+))(,|(?=\s|$))/y;
@@ -545,8 +574,13 @@ export function commandInputs(command, plan, approved) {
     const arg = args[i];
     if (npm && /^--prefix(?:=|$)/.test(arg)) throw new AdmissionError("unresolved_command_input");
     if (cargo && args[0]==="test" && arg==="--") {
-      requireProof(args.slice(i+1).every(filter=>
-        /^(?:[a-z_]\w*::)*[a-z_]\w*(?:::)?$/i.test(filter) ||
+      const name=/^(?:[a-z_]\w*::)*[a-z_]\w*(?:::)?$/i;
+      const filters=args.slice(i+1);
+      // Preserve explicitly registered libtest exclusions verbatim.
+      // A dangling flag or a value that is a path cannot be a test name.
+      requireProof(filters.every((filter,index)=>name.test(filter) ||
+        filter==="--skip" && index+1<filters.length && name.test(filters[index+1]) &&
+          plan.acceptance?.commands?.includes(command) && !approved.refresh.probe_commands.includes(command) ||
         /^(?:--nocapture|--exact|--ignored|--test-threads=\d+)$/.test(filter)), "unresolved_command_input");
       break;
     }
@@ -768,6 +802,9 @@ function verify(file, queue, task, entry, options, derive=false) {
       approved.refresh.current_inputs===true,"context_mismatch");
     plan={...plan,context:authorization.context};
   }
+  // Parse commands against the exact registered setup, not against the
+  // derived absolute source of a separately verified npm replica.
+  const registeredPlan=plan;
   if(authorization?.moving && approved.refresh)
     plan=npmWorkspace(file,task,plan,approved.brief_sha256);
   const {cwd,workspace,context,sandbox} = plan;
@@ -793,7 +830,7 @@ function verify(file, queue, task, entry, options, derive=false) {
     return {path,expected};
   });
   let scope;
-  if (approved.refresh) scope=refreshScope(task,plan,approved,inputs,reads);
+  if (approved.refresh) scope=refreshScope(task,registeredPlan,approved,inputs,reads);
   else if (authorization?.renewal) {
     const signed = new Set(inputs.map(item=>safeInputPath(cwd,item.path)));
     for (const list of [task.read_paths,plan.read_paths]) {

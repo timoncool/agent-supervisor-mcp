@@ -47,6 +47,7 @@ export function advanceCycle(previous,result,policy,now=Date.now()) {
   const {token,started_at,step,step_at,...old}=previous;
   const {retry,...change}=result;
   const state={...old,...change,updated_at:new Date(now).toISOString(),after:0,errors:0};
+  if(state.phase!=="review")delete state.review_queued_at;
   const reason=String(change.reason??"").slice(0,8000);
   if(reason)state.reason=reason;
   else if(change.phase!=="repair")delete state.reason;
@@ -157,12 +158,16 @@ export function beforeBuildChannel(policy,owner,root=fileURLToPath(new URL("./da
 // Match a verified external prerequisite to exactly one independent producer.
 // A witness is a scheduling hint, not an extra ownership grant or a merge.
 // Never introduce a cycle or wait for an excluded/manual project.
-export function inputProducer(task,state,queue) {
+export function inputProducer(task,state,queue,waiting=()=>undefined) {
   const input=state.required_input;
-  if(!input || !task.read_paths?.includes(input) || task.owned_paths?.includes(input))return;
+  // A current structured refusal may name the missing fix rather than its
+  // path. This hint must also match an actual read-only edge in the plan.
+  const names=new Set(typeof state.blocker==="string" ? state.blocker.match(/[a-zA-Z0-9_-]+/g) : []);
+  const inputs=new Set((task.read_paths??[]).filter(p=>!task.owned_paths?.includes(p)));
+  if(input ? !inputs.has(input) : !names.size || !inputs.size)return;
   const same=queue.tasks.filter(t=>t!==task && !t.manual_check && t.cwd && native(t.cwd)===native(task.cwd) &&
     ["deferred","pending","running","issuing","done","blocked","failed"].includes(t.status) &&
-    t.owned_paths?.includes(input));
+    (input ? t.owned_paths?.includes(input) : names.has(t.id) && t.owned_paths?.some(p=>inputs.has(p))));
   if(same.length!==1)return;
   const byId=new Map(queue.tasks.map(t=>[t.id,t]));
   const seen=new Set(),stack=[same[0]];
@@ -171,8 +176,12 @@ export function inputProducer(task,state,queue) {
     if(!row || row===task)return;
     if(seen.has(row))continue;
     seen.add(row);
-    if(row.depends_on&&!Array.isArray(row.depends_on))return;
-    for(const id of row.depends_on??[])stack.push(byId.get(id));
+    for(const links of [row.depends_on,row.integration_depends_on]){
+      if(links!=null && !Array.isArray(links))return;
+      for(const id of links??[])stack.push(byId.get(id));
+    }
+    const edge=waiting(row);
+    if(edge)stack.push(byId.get(edge));
   }
   return same[0];
 }
@@ -187,6 +196,22 @@ export function reviewerOrder(jobs,previous) {
   const out=[];
   for(let i=0;i<Math.max(...lists.map(l=>l.length));i++)for(const lane of lists)if(lane[i])out.push(lane[i]);
   return out;
+}
+
+// A worker waiting for its pre-build verdict is not a writer. A long
+// diagnosis is not a reviewer either. Never reserve empty seats: each lane
+// is demand driven. A configured aggregate maximum remains a hard ceiling.
+export function reviewSeats(budget,policy,active) {
+  const used={screen:0,review:0,diagnose:0};
+  let total=0;
+  function take(phase){used[phase]++;total++;}
+  for(const job of active)if(!job.probe && Object.hasOwn(used,job.state.phase))take(job.state.phase);
+  return phase=>{
+    if(!Object.hasOwn(used,phase) || policy.reviewers!=null && total>=policy.reviewers ||
+      used[phase]>=(budget.review?.[phase]??policy.reviewers??budget.workers))return false;
+    take(phase);
+    return true;
+  };
 }
 
 export function createLifecycle({file,policy,owner,slots,wake,notify,control,open=openCycleJob,now=Date.now,mailbox}) {
@@ -227,6 +252,10 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
     if(state.token && !active.has(task.id)) {
       const {token,started_at,step,step_at,...pending}=state;
       state={...pending,interrupted_at:started_at};
+    }
+    if(state.phase==="review" && !state.review_queued_at){
+      const ready=wake.reviewTime?.(task)??task.finished_at??(task.run===1?task.updated_at:undefined);
+      state={...state,review_queued_at:ready??state.updated_at??new Date(now()).toISOString()};
     }
     if(state!==prior)save(task,state);
     else cache.set(task.id,state);
@@ -343,7 +372,7 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
           const attempt=startAttempt(task,prior,policy);
           const state={phase:"screen",request,worker:workerId(task),run:task.run,id:task.id,
             contract:task.admission.brief_sha256,policy:policy.digest,returns:attempt.returns,errors:0,
-            updated_at:task.updated_at??task.started_at};
+            updated_at:wake.reviewTime?.(task)??task.updated_at??task.started_at};
           jobs.push({task,state,root:native(task.cwd)});
           pending=true;
         }
@@ -356,14 +385,17 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
         continue;
       }
       pending=true;
-      if(state.phase==="repair" && state.required_input){
-        const producer=inputProducer(task,state,queue);
+      if((state.phase==="repair" || state.phase==="diagnose") &&
+          (state.required_input || state.blocker || state.waiting_for)){
+        const producer=inputProducer(task,state,queue,other=>cache.get(other.id)?.waiting_for);
         if(producer && !wake.explicitHold?.(producer)){
           if(state.waiting_for!==producer.id)save(task,{...state,waiting_for:producer.id});
           continue;
         }
         if(state.waiting_for){
+          const supplied=queue.tasks.some(item=>item.id===state.waiting_for && item.status==="landed");
           delete state.waiting_for;
+          if(supplied && state.phase==="diagnose" && state.issue)state.phase="repair";
           state.after=0;
           save(task,state);
         }
@@ -372,20 +404,23 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
       jobs.push({task,state,root:native(task.cwd)});
     }
     const order={publish:0,repair:1,prepare:2,diagnose:3,review:3,screen:3};
-    const queuedAt=({task,state})=>state.updated_at??task.finished_at??task.updated_at??"";
+    const queuedAt=({task,state})=>state.review_queued_at??state.updated_at??task.finished_at??task.updated_at??"";
     jobs.sort((a,b)=>order[a.state.phase]-order[b.state.phase] || queuedAt(a).localeCompare(queuedAt(b)));
     const oldest=new Map(), pressure=jobs.length>1 ? unlockPressure(queue.tasks) : new Map();
     for(const job of jobs)if(!oldest.has(job.state.phase))oldest.set(job.state.phase,job.task.id);
     const priority=job=>owed.get(job.state.phase)===job.task.id ? Infinity : pressure.get(job.task.id)??0;
     jobs.sort((a,b)=>order[a.state.phase]-order[b.state.phase] || priority(b)-priority(a));
     const start=(task,state,slot,probe=false)=>{
+      // A cheap check for a reusable receipt isn't a provider turn. In
+      // particular it cannot repay the skipped oldest review's debt.
+      if(probe)return launch(task,state,slot,true);
       const first=oldest.get(state.phase);
       if(first===task.id || owed.get(state.phase)===task.id)owed.delete(state.phase);
       else if(first && !active.has(first))owed.set(state.phase,first);
       return launch(task,state,slot,probe);
     };
     const reserved=new Set();
-    let reviews=[...active.values()].filter(j=>!j.probe && order[j.state.phase]===3).length;
+    const takeReviewer=reviewSeats(budget,policy,active.values());
     let probes=[...active.values()].filter(j=>j.probe).length;
     const ordered=jobs.filter(j=>order[j.state.phase]!==3).concat(reviewerOrder(jobs,lastReviewer));
     for(const {task,state,root} of ordered){
@@ -405,7 +440,7 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
         reserved.add(root);
         start(task,state);
       }else if(state.phase==="review" || state.phase==="diagnose" || state.phase==="screen"){
-        if(reviews>=(policy.reviewers??budget.workers)){
+        if(!takeReviewer(state.phase)){
           // Reading a host rejection or reusing the approved screen needs
           // no provider seat. A probe cannot start a model by construction.
           const quick=state.phase==="review" && !state.needs_provider ||
@@ -415,7 +450,6 @@ export function createLifecycle({file,policy,owner,slots,wake,notify,control,ope
         }
         start(task,state);
         lastReviewer=state.phase;
-        reviews++;
       }else if(state.phase==="repair"){
         const offer=()=>{
           if(closed || control.stopped() || active.has(task.id) || control.paused(task.cwd))return;

@@ -2065,7 +2065,9 @@ const modules=[
   "routing.mjs","standalone-codex-env.mjs","structured-review.mjs","acceptance-routing.mjs","landing-rebase.mjs",
   "model-policy.json"
 ].map(name=>"_as/"+name).concat([
-  "infra/store/idle-claim.js","app/queue-integration.js","app/queue-rework-flow.js","app/queue-attempt.js","app/studio-wave.js","domain/unlock-order.js","app/rework-base.js","app/review-output.js",
+  "infra/store/idle-claim.js","infra/process.js","app/queue-integration.js",
+  "app/queue-input.js","app/queue-git.js","app/queue-members.js","app/queue-scope.js",
+  "app/queue-rework-flow.js","app/queue-attempt.js","app/studio-wave.js","domain/unlock-order.js","app/rework-base.js","app/review-output.js",
   "app/model-policy.js","domain/worker-preflight.js","domain/status.js","domain/command-outcome.js",
   "runners/codex/standalone-env.js"
 ].map(name=>"agent-supervisor-mcp/src/"+name));
@@ -2983,7 +2985,7 @@ export function transport(auth,ticket,io,successor) {
 
   // Never grant a review based on a task name or an old result. Capture
   // only the request of the exact SQL host verified below.
-  const buildReviews=new Map();
+  const buildReviews=new Map(),reviewTimes=new Map();
   function inspect(task,row,active,result) {
     buildReviews.delete(task.id);
     const run=row.run_count,id=row.id;
@@ -3302,6 +3304,16 @@ export function transport(auth,ticket,io,successor) {
         (task.status==="pending" && executionEvidence(task));
       const id=workerId(task);
       const sql=byWorker.get(id);
+      // Age only this attempt. A resumed queue item can still carry the
+      // creation date of run 1. These times never authorize a transition.
+      if(!independent && sql?.acceptance_results && !sql.landed_at){
+        try {
+          const checks=parse(sql.acceptance_results);
+          const time=checks.finished_at??checks.started_at;
+          if(checks.run===sql.run_count && typeof time==="string" && Number.isFinite(Date.parse(time)))
+            reviewTimes.set(task.id,{id,run:checks.run,time:new Date(time).toISOString()});
+        } catch { /* inspection below rejects invalid evidence */ }
+      }
       if(!independent && !active && !runs.has(task.id) && task.status==="done" && sql){
         const notes=receipts.get(id)??[];
         try{
@@ -3847,6 +3859,10 @@ export function transport(auth,ticket,io,successor) {
     onProgress:fn=>scheduler.subscribe(fn),
     bindCycle:cycle=>{io.cycle=cycle;},
     buildReview:task=>buildReviews.get(task.id),
+    reviewTime(task){
+      const row=reviewTimes.get(task.id);
+      if(row && row.id===workerId(task) && row.run===task.run)return row.time;
+    },
     returning:()=>io.cycle?.returning?.()??[],
     reportCycle:entry=>io.announce?.(entry),
     inspectApproval:(task,doc)=>authorizeTask(task,doc,false,true),

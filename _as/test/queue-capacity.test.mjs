@@ -195,3 +195,14 @@ test("operator settings are scoped, validated, resettable; catalog names are not
   writeFileSync(file+".capacity","{");
   assert.equal(readCapacity(file,queue).workers,0);
 });
+
+test("three independently configurable analysis pools never become writer routes", t=>{
+  const {file,queue}=fixture(t,16);
+  const review={review:6,screen:4,diagnose:2};
+  setCapacity(file,{workers:8,pools:{},review});
+  const saved=readCapacity(file,queue);
+  assert.deepEqual(saved,{workers:8,limits:{codex:8},custom:true,review});
+  for(const invalid of [{screen:0},{review:-1},{other:1},{diagnose:1.2},null,[]])
+    assert.throws(()=>setCapacity(file,{workers:8,pools:{},review:invalid}),/invalid_review_capacity/);
+  assert.deepEqual(readCapacity(file,queue),saved);
+});

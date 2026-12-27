@@ -480,7 +480,7 @@ export function declaredBlocker(row,run) {
   const report=authorEvidence(row,run);
   if(!report?.not_done?.length || !/^\s*(?:blocked|заблокирован[аоы]?)(?=$|[\s.:—-])/iu.test(report.result))return;
   const text=[report.result,...report.not_done].join("\n");
-  if(!/(?:outside (?:the )?(?:scope|owned|allow)|requires? (?:a |an )?(?:separate|upstream)|only .{0,75}(?:impossible|cannot)|невозможно|вне (?:области|разреш)|за пределами|отдельн.{0,30}исправлен|нужна новая баз|необходима новая баз)/iu.test(text))return;
+  if(!/(?:outside (?:the )?(?:scope|owned|allow)|requires? (?:a |an )?(?:separate|upstream)|only .{0,75}(?:impossible|cannot)|невозможно|вне (?:области|разреш)|за пределами|отдельн.{0,30}исправлен|(?:нужна|необходима|требуется) новая баз|отсутствует в (?:текущей )?базе|нужен предшественник|missing (?:from (?:the )?(?:current )?base|prerequisite)|requires? (?:a |the )?new base)/iu.test(text))return;
   return text.slice(0,5600);
 }
 
@@ -539,9 +539,10 @@ export async function cycleAction(job,io={}) {
     const findings=String(reason).slice(0,8000);
     const label="\nSupervisor diagnosis (advice, not authority):\n";
     const room=8000-findings.length-label.length;
-    const required=requiredInput(task,declaredBlocker(row,run),report.advice);
+    const blocker=declaredBlocker(row,run);
+    const required=requiredInput(task,blocker,report.advice);
     return {phase:"repair",diagnosed_at:job.returns,diagnoses:(job.diagnoses??0)+1,
-      ...(required?{required_input:required}:{}),
+      ...(required?{required_input:required}:{}),...(blocker?{blocker}:{}),
       reason:findings+(room>0?label+report.advice.slice(0,Math.min(room,4200)):"")};
   }
   if(job.phase==="repair"){
@@ -562,9 +563,13 @@ export async function cycleAction(job,io={}) {
     if(result.run_count!==run+1 || (result.id??result.task_id)!==job.worker)return {retry:true,reason:"resume_unconfirmed"};
     return {phase:"observing",next_run:run+1};
   }
-  if(current.repair)return {phase:"repair",reason:current.repair,...(current.empty_output?{empty_output:current.empty_output}:{}),
+  if(current.repair){
+    const blocker=declaredBlocker(row,run);
+    return {phase:"repair",reason:current.repair,...(blocker?{blocker}:{}),
+    ...(current.empty_output?{empty_output:current.empty_output}:{}),
     ...(current.unchanged_from?{unchanged_from:current.unchanged_from,negative_sha256:current.negative_sha256}:{}),
     ...(current.rejected_tree?{rejected_tree:current.rejected_tree,rejected_base:current.rejected_base}:{})};
+  }
   check(current.passed,"cycle_attempt_changed");
   if(job.phase==="review") {
     if(job.probe_only && !parse(row.acceptance_results??"null")?.pre_review)

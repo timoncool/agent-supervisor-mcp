@@ -77,7 +77,13 @@ export function budget(queue,override=null,defaults=policy) {
     else limits[name]??=providers.size===1 ? workers : 1;
     limits[name]=Math.min(limits[name],workers);
   }
-  return {workers,limits,custom:!!override};
+  // Provider routing applies only to writers. Explicit stage limits are
+  // independent and survive resizing; omitted stages track the live size.
+  const review=override?.review;
+  if(review!==undefined)check(review && typeof review==="object" && !Array.isArray(review) &&
+    Object.keys(review).every(k=>["screen","review","diagnose"].includes(k) && positive(review[k])),
+    "invalid_review_capacity");
+  return {workers,limits,custom:!!override,...(review?{review:{...review}}:{})};
 }
 
 export function readCapacity(file,queue,defaults=policy) {
@@ -149,7 +155,7 @@ export function setCapacity(file,override) {
 if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href) {
   try {
     const [file,count,...args]=process.argv.slice(2);
-    check(file && (!args.length || count!=="reset"),"usage: queue-capacity.mjs queue.json [N [codex=N devin=N ...] | reset]");
+    check(file && (!args.length || count!=="reset"),"usage: queue-capacity.mjs queue.json [N [codex=N devin=N ...] [screen=N review=N diagnose=N] | reset]");
     const path=realpathSync.native(resolve(file));
     const pools=Object.fromEntries(args.map(pair=>{
       const [name,limit,...extra]=pair.split("=");
@@ -157,8 +163,13 @@ if (process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1]))
       return [name,Number(limit)];
     }));
     check(Object.keys(pools).length===args.length,"duplicate_capacity_pool");
+    const review={};
+    for(const lane of ["screen","review","diagnose"])if(Object.hasOwn(pools,lane)){
+      review[lane]=pools[lane];
+      delete pools[lane];
+    }
     const result=count===undefined ? readCapacity(path,read(path)) :
-      setCapacity(path,count==="reset" ? null : {workers:Number(count),pools});
+      setCapacity(path,count==="reset" ? null : {workers:Number(count),pools,...(Object.keys(review).length?{review}:{})});
     console.log(JSON.stringify(result));
     if(result.error) process.exitCode=1;
   } catch(error) {

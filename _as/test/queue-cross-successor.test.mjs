@@ -126,7 +126,7 @@ test("UI replay refuses a substitute receipt before reading the checkout",()=>{
     {evidence:()=>Buffer.from("{}")}),/cross_successor/);
 });
 test("UI replay rejects a third read even if the pinned commits are present",()=>{
-  const tip={call(args,raw){
+  const tip={call(args,_raw){
     if(args[0]==="rev-parse") return a;
     if(args[0]==="merge-base") return "";
     return Buffer.from("extra");

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, readFileSy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setImmediate as yieldLoop } from "node:timers/promises";
-import { startAttempt, advanceCycle, createLifecycle, reviewerOrder, inputProducer } from "../queue-lifecycle.mjs";
+import { startAttempt, advanceCycle, createLifecycle, reviewerOrder, inputProducer, reviewSeats } from "../queue-lifecycle.mjs";
 import { managedAttempt, cycleAction, cycleIdentity, openCycleJob, resumeInputs, cycleReply, repairHistory, repairPrompt } from "../queue-cycle-task.mjs";
 import { modelSlots } from "../queue-slots.mjs";
 import { digest, fileReplySync, writerGone, endedBy, git as projectGit } from "../queue-wake.mjs";
@@ -1103,4 +1103,78 @@ test("a real helper rejects an unbound queue before starting a tool",async t=>{
     assert.equal(reply.retry,true);
     assert.ok(reply.reason);
   }
+});
+
+test("separate verdict, review and diagnosis pools refill on demand and preserve explicit aggregate caps",()=>{
+  const running=(phase,probe=false)=>({state:{phase},probe});
+  for(const workers of [1,8,100]){
+    const take=reviewSeats({workers},{},[running("screen",true),running("repair")]);
+    for(const stage of ["diagnose","review","screen"]){
+      for(let i=0;i<workers;i++)assert.equal(take(stage),true);
+      assert.equal(take(stage),false);
+    }
+  }
+  const take=reviewSeats({workers:8,review:{screen:4,review:2,diagnose:1}},{reviewers:4},
+    [running("diagnose"),running("review")]);
+  assert(!take("diagnose"));
+  assert(take("review"));
+  assert(!take("review"));
+  assert(take("screen"));
+  assert(!take("screen"));
+  const shrunk=reviewSeats({workers:1},{},[running("screen"),running("screen")]);
+  assert(!shrunk("screen"));
+  assert(shrunk("review"));
+  assert(shrunk("diagnose"));
+});
+
+test("a SQL completion beats stale plan dates and a no-seat probe retains FIFO position across restart",async t=>{
+  const {init,tasks,queue,policy,budget,file}=fixture(t,3);
+  policy.reviewers=1;
+  const dates=["01","03","02"].map(m=>"2026-01-01T00:"+m+":00.000Z");
+  init.wake.reviewTime=task=>dates[tasks.indexOf(task)];
+  tasks[1].updated_at="2020-01-01T00:00:00.000Z";
+  const seen=[];
+  init.open=async job=>{
+    if(job.probe_only)return {phase:"review",needs_provider:true};
+    seen.push(job.id);
+    return {phase:"landed"};
+  };
+  const first=createLifecycle(init);
+  await first.tick(queue,budget);await first.drain();
+  assert.deepEqual(seen,["pkg-0"]);
+  const saved=JSON.parse(readFileSync(join(file+".cycle","pkg-2.json")));
+  assert.equal(saved.review_queued_at,dates[2]);
+  delete init.wake.reviewTime;
+  const next=createLifecycle(init);
+  await next.tick(queue,budget);await next.drain();
+  assert.deepEqual(seen,["pkg-0","pkg-2"]);
+});
+
+test("a named prerequisite needs both a structured refusal and an independent actual file edge",async t=>{
+  const {task,queue,row,brief,project}=fixture(t);
+  const report={result:"Заблокировано: исправление FIX-1 отсутствует в базе.",
+    verification:["regression"],not_done:["Требуется новая базовая ревизия с принятым FIX-1."]};
+  row.run_evidence=JSON.stringify({run:1,structured_report:{valid:true,report}});
+  const state=await cycleAction({phase:"review",worker:row.id,run:1},
+    {context:()=>({row,brief,task,root:project,repair:"tests failed"})});
+  assert.match(state.blocker,/FIX-1/);
+  const upstream={id:"FIX-1",cwd:task.cwd,owned_paths:["src/import.rs"],status:"done"};
+  queue.tasks.push(upstream);
+  assert.equal(inputProducer(task,state,queue),undefined);
+  task.read_paths=upstream.owned_paths;
+  assert.equal(inputProducer(task,state,queue),upstream);
+  assert.equal(inputProducer(task,{blocker:"FIX-12"},queue),undefined);
+  assert.equal(inputProducer(task,{reason:state.blocker},queue),undefined);
+  assert.equal(inputProducer(task,state,queue,()=>task.id),undefined);
+  upstream.integration_depends_on=[task.id];
+  assert.equal(inputProducer(task,state,queue),undefined);
+  upstream.integration_depends_on=[];
+  upstream.manual_check=true;
+  assert.equal(inputProducer(task,state,queue),undefined);
+  upstream.manual_check=false;
+  queue.tasks.push({...upstream,id:"FIX-2"});
+  assert.equal(inputProducer(task,{blocker:"FIX-1 and FIX-2"},queue),undefined);
+  assert.equal(inputProducer(task,state,queue),upstream);
+  upstream.status="landed";
+  assert.equal(inputProducer(task,state,queue),undefined);
 });

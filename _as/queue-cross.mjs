@@ -242,7 +242,7 @@ function fullTooling(doc,check,log) {
 function testSummary(command,log,passed,markers) {
   let cases=[];
   let total;
-  log=log.replace(/\x1b\[[0-9;]*m/g,"");
+  log=log.replace(new RegExp(String.fromCharCode(27)+"\\[[0-9;]*m","g"),"");
   const npm=/^npm(?:\.cmd)? --prefix frontend test -- --pool=threads (.+)$/i.exec(command);
   if (/\bctest\b/i.test(command)) {
     const name=/(?:^|\s)-R\s+["']?\^([\w.:-]+)\$["']?(?:\s|$)/.exec(command)?.[1];

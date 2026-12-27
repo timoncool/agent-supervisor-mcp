@@ -207,10 +207,12 @@ export function queueGate(file, action) {
     return action();
   }
   catch (error) { failed=true; throw error; }
-  finally {
-    try { rmdirSync(gate); }
-    catch (error) { if (!failed) throw error; }
-  }
+  finally { releaseGate(gate,failed); }
+}
+
+function releaseGate(gate,failed) {
+  try { rmdirSync(gate); }
+  catch (error) { if (!failed) throw error; }
 }
 
 export async function exclusiveQueue(path, run, wake, faults) {
@@ -283,23 +285,24 @@ export async function exclusiveQueue(path, run, wake, faults) {
     if (faults) throw faults.fail(error);
     throw error;
   } finally {
-    if (acquired) {
-      if (faults) faults.scope={phase:"release"};
-      try {
-        const released=queueGate(file,()=>{
-          if (!ownsLock()) {
-            if (faults) throw faults.fail(null,changedLock,"release");
-            return false;
-          }
-          if (ready && faults?.primary) wake?.recordFault?.(faults.primary,verify);
-          wake?.beforeRelease?.(verify);
-          unlinkSync(lock);
-          return true;
-        });
-        if (released && ready && !failed && !wake?.committed) wake?.released();
-      } catch (error) {
-        if (!failed) throw faults ? faults.fail(error,"release_failed","release") : error;
-      }
+    if(acquired)release();
+  }
+  function release() {
+    if (faults) faults.scope={phase:"release"};
+    try {
+      const released=queueGate(file,()=>{
+        if (!ownsLock()) {
+          if (faults) throw faults.fail(null,changedLock,"release");
+          return false;
+        }
+        if (ready && faults?.primary) wake?.recordFault?.(faults.primary,verify);
+        wake?.beforeRelease?.(verify);
+        unlinkSync(lock);
+        return true;
+      });
+      if (released && ready && !failed && !wake?.committed) wake?.released();
+    } catch (error) {
+      if (!failed) throw faults ? faults.fail(error,"release_failed","release") : error;
     }
   }
 }
