@@ -189,7 +189,8 @@ async function screenSubmission(job,io,current,verify) {
   const input=reviewInput(task,brief),route=reviewRoute(input);
   const fallback={screen:{verdict:"fallback"}};
   if(!current.screen || !/^[a-f0-9-]{36}$/.test(req.nonce) || route.runner==="codex" && route.model.includes("/"))return fallback;
-  const negative=screenNegative(job,row,route);
+  const negative=screenNegative(job,row,route) ?? (current.linked ?
+    {verdict:"issues",reason:current.linked,sha256:digest(current.linked),source:"author_blocked"} : undefined);
   if(negative)return {screen:negative};
   if(job.probe_only)return {needs_provider:true};
   const args=["diff","--no-ext-diff","--no-textconv",req.base,req.tree,"--"];
@@ -341,7 +342,10 @@ function context(job) {
     if(!verdict.landed && job.phase==="repair" && job.supplied_input)
       checkInputReceipt(task,job,queue,root,id=>db.prepare(
         "SELECT id,session_id,run_count,project_root,landed_head,landed_at FROM tasks WHERE id=?").get(id));
-    return {task,brief,row,root,...verdict};
+    const linked=!verdict.landed && row.goal_status==="blocked" &&
+      ["review","repair","diagnose","screen"].includes(job.phase) &&
+      linkedBlocker(task,job,queue,row,inputLinks(job.file,job.policy));
+    return {task,brief,row,root,...verdict,...(linked?{linked}:{})};
   } finally {db.close();}
 }
 
@@ -615,6 +619,22 @@ function authorEvidence(row,run) {
         list.every(item=>typeof item==="string")))return report;
   } catch { /* no current structured evidence */ }
 }
+// A proved link and the current unmet file are stronger evidence than a
+// language-specific phrase. Only a blocked author's *not_done* entries count;
+// verification output or a mention in a success summary cannot stop a job.
+export function linkedBlocker(task,job,queue,row,links) {
+  if(!links?.length || row.goal_status!=="blocked" || job.supplied_input)return;
+  const report=authorEvidence(row,job.run);
+  if(!report?.not_done?.length)return;
+  const blocker=report.not_done.join("\n").slice(0,5600);
+  const provider=inputEdge(task,{...job,blocker},queue,links);
+  if(!provider || provider.status==="excluded" || provider.no_dispatch ||
+      provider.issuance_unknown || provider.result?.issuance_unknown)return;
+  if(provider.status==="landed" && (provider.landed_head===row.base_commit ||
+      (job.seen_input?.id===provider.id && job.seen_input?.head===provider.landed_head)))return;
+  return blocker;
+}
+
 function diagnosticReport(row,run) {
   const report=authorEvidence(row,run);
   if(report)return JSON.stringify({result:report.result,verification:report.verification,not_done:report.not_done});
@@ -630,6 +650,10 @@ export async function cycleAction(job,io={}) {
   const {row,root,brief,task}=current;
   const args={task_id:job.worker};
   const run=job.run;
+  if(current.linked && current.linked!==job.blocker && !job.supplied_input){
+    const prior=job.issue || current.repair || job.reason;
+    return {phase:"repair",blocker:current.linked,reason:prior || current.linked};
+  }
   if(job.phase==="diagnose"){
     const reason=job.issue || current.repair || job.reason;
     check(!!reason && job.returns>0,"missing_repair_evidence");

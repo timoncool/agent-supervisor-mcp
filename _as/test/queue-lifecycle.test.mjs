@@ -10,7 +10,7 @@ import { modelSlots } from "../queue-slots.mjs";
 import { digest, fileReplySync, writerGone, endedBy, git as projectGit } from "../queue-wake.mjs";
 import { fork } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import { requiredRepairBase, inputReceipt, checkInputReceipt, reviewedRepairBase, runCycleHelper, checkScreen, recoverScreen, screenNegative, declaredBlocker, requiredInput } from "../queue-cycle-task.mjs";
+import { requiredRepairBase, inputReceipt, checkInputReceipt, reviewedRepairBase, runCycleHelper, checkScreen, recoverScreen, screenNegative, declaredBlocker, linkedBlocker, requiredInput } from "../queue-cycle-task.mjs";
 import { reviewRoute } from "../routing.mjs";
 import { assertOwner } from "../queue-automation.mjs";
 import { investigateTurn } from "../structured-review.mjs";
@@ -1304,4 +1304,40 @@ test("an existing read dependency handles either separator but never turns an ow
   task.owned_paths.push("src/jobs/deps.rs");
   assert.equal(inputProducer(task,state,queue),undefined);
   assert.equal(requiredInput(task,"jobs/deps.rs","fix deps.rs"),undefined);
+});
+
+test("a bound prerequisite needs no magic wording and does not treat a host command or stale producer as permission",async t=>{
+  const {task,row,queue,policy,brief,project}=fixture(t);
+  const provider={id:"lib",admission:{brief_sha256:"e".repeat(64)},owned_paths:["src/queue.rs"],status:"running",cwd:task.cwd};
+  queue.tasks.push(provider);
+  const job=startAttempt(task,null,policy);
+  const links=[{producer:"lib",consumer:task.id,path:provider.owned_paths[0],
+    source:provider.admission.brief_sha256,contract:task.admission.brief_sha256}];
+  row.goal_status="blocked";
+  function report(note) {
+    row.run_evidence=JSON.stringify({run:1,structured_report:{valid:true,
+      report:{result:"Implemented part of src/queue.rs",verification:["check src/queue.rs"],not_done:[note]}}});
+    return linkedBlocker(task,job,queue,row,links);
+  }
+  assert.equal(report("Host verification pending."),undefined);
+  const linked=report("Another owner has to update queue.rs:234 before retrying.");
+  assert.match(linked,/queue.rs/);
+  assert.equal(linkedBlocker(task,job,queue,row,[]),undefined);
+  assert.equal(linkedBlocker(task,job,queue,{...row,goal_status:"complete"},links),undefined);
+  assert.equal(linkedBlocker(task,{...job,run:2},queue,row,links),undefined);
+  for(const phase of ["repair","review","diagnose"]){
+    const res=await cycleAction({...job,phase,issue:"preserve P1"},{
+      context:()=>({task,row,root:project,brief,passed:true,linked}),
+      cli:()=>assert.fail("no CLI before the prerequisite")
+    });
+    assert.deepEqual(res,{phase:"repair",reason:"preserve P1",blocker:linked});
+  }
+  Object.assign(provider,{status:"landed",worker_id:"lib-1",run:1,landed_head:head});
+  const supplied_input=inputReceipt(task,{...job,blocker:linked},queue,links);
+  assert.equal(supplied_input.head,head);
+  assert.equal(linkedBlocker(task,{...job,supplied_input},queue,row,links),undefined);
+  const next=startAttempt({...task,run:2},{...job,phase:"observing",supplied_input},policy);
+  assert.deepEqual(next.seen_input,supplied_input);
+  assert.equal(linkedBlocker(task,{...job,seen_input:next.seen_input},queue,row,links),undefined);
+  assert.equal(linkedBlocker(task,job,queue,{...row,base_commit:head},links),undefined);
 });
