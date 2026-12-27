@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_ACCEPTANCE_COMMANDS } from "../../domain/acceptance-spec.js";
 
 const acceptanceFailureRecord = z.object({
   test_id: z.string().min(1), kind: z.enum(["failure", "error"]), signature: z.string().min(1)
@@ -13,7 +14,7 @@ export const acceptanceCheck = z.union([
     }).strict()
   }).strict()
 ]);
-export const acceptanceInput = z.union([z.string().min(1), z.array(acceptanceCheck).max(10)]);
+export const acceptanceInput = z.union([z.string().min(1), z.array(acceptanceCheck).max(MAX_ACCEPTANCE_COMMANDS)]);
 export const workspaceSetupInput = z.object({
   links: z.array(z.object({
     path: z.string().min(1),

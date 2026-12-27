@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_ACCEPTANCE_COMMANDS } from "../../../domain/acceptance-spec.js";
 import { getWorkerPreflightOp } from "../handlers/dispatch.js";
 import { getContextSnapshotMetaOp, getWorkerEvidenceOp } from "../handlers/facts.js";
 import { describeSessionOp, getCodexWorkerEventsOp, getCodexWorkerStatusOp, getSessionWorksOp, searchWorksOp } from "../handlers/overview.js";
@@ -108,7 +109,7 @@ export const describeSessionTool = defineTool("describe_session", {
     title: z.string().max(120).optional(),
     note: z.string().max(2000).optional(),
     objective: z.string().max(5000).optional(),
-    default_acceptance: z.array(z.union([z.string(), z.record(z.string(), z.unknown())])).max(10).optional(),
+    default_acceptance: z.array(z.union([z.string(), z.record(z.string(), z.unknown())])).max(MAX_ACCEPTANCE_COMMANDS).optional(),
     approval_state: z.enum(["approved", "waiting_user"]).optional(),
     expected_revision: z.number().int().nonnegative().optional().describe("Refuse the change if the session policy moved past this revision")
   }

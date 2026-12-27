@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tempHome, withMcp, dispatchArgs, waitFor, makeRepo } from "./helpers.js";
 import { join } from "node:path";
+import { MAX_ACCEPTANCE_COMMANDS } from "../../src/domain/acceptance-spec.js";
 
 test("session policy revisions preserve omitted fields and reject stale updates", async () => {
   const home = await tempHome("supervisor-session-policy-");
@@ -76,10 +77,22 @@ test("session defaults are added to each worker and waiting approval blocks disp
   });
 });
 
+test("a release with eleven checks is admitted and runs every check in order", async () => {
+  const home = await tempHome("supervisor-release-checks-");
+  await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
+    const commands = Array.from({ length: 11 }, (_, i) => 'node -e "console.log(' + i + ')"');
+    const worker = await call("create_worker", dispatchArgs("release", join(home, "workspace"), { acceptance: { commands } }));
+    assert.ok(worker.id, JSON.stringify(worker));
+    await waitFor(call, worker.id, t => t.exit_code != null);
+    const result = await call("get_worker", { task_id: worker.id, include: ["result"] });
+    assert.deepEqual(result.acceptance.checks.map(c => c.output_tail), commands.map((_, i) => String(i)));
+  });
+});
+
 test("combined defaults exceeding the command limit create no worker", async () => {
   const home = await tempHome("supervisor-session-limit-");
   await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
-    await call("describe_session", { session_id: "batch", default_acceptance: Array(10).fill('node -e "process.exit(0)"') });
+    await call("describe_session", { session_id: "batch", default_acceptance: Array(MAX_ACCEPTANCE_COMMANDS).fill('node -e "process.exit(0)"') });
     const worker = await call("create_worker", dispatchArgs("too-many", join(home, "workspace"), { session: { id: "batch" }, acceptance: { commands: ['node -e "process.exit(0)"'] } }));
     assert.equal(worker.error, "too_many_acceptance_commands");
     const works = await call("find_works", { session_id: "batch" });

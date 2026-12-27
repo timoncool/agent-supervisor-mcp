@@ -1,4 +1,5 @@
 import { buildHostGoalSync } from "../../../domain/prompt.js";
+import { MAX_ACCEPTANCE_COMMANDS } from "../../../domain/acceptance-spec.js";
 import { ACTIVE_STATUSES } from "../../../domain/status.js";
 import { truncateEventStrings } from "../../../domain/truncate.js";
 import { getSession, upsertSession } from "../../../infra/store/sessions.js";
@@ -39,7 +40,7 @@ export const describeSessionOp = {
       title: z.string().min(1).max(120).optional(),
       note: z.string().min(1).max(2000).optional(),
       objective: z.string().min(1).max(5000).optional(),
-      default_acceptance: z.array(acceptanceCheck).max(10).optional(),
+      default_acceptance: z.array(acceptanceCheck).max(MAX_ACCEPTANCE_COMMANDS).optional(),
       approval_state: z.enum(["approved", "waiting_user"]).optional(),
       expected_revision: z.number().int().nonnegative().optional()
     }),

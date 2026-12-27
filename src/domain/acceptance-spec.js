@@ -1,7 +1,9 @@
 import { isAbsolute } from "node:path";
 import { compareFailureBaseline } from "./acceptance-baseline.js";
 
-export const MAX_ACCEPTANCE_COMMANDS = 10;
+// One ordered list, including session defaults. Match the dispatch allowlist
+// capacity; never truncate a release check or combine commands in a shell.
+export const MAX_ACCEPTANCE_COMMANDS = 100;
 
 // One string or a list; blanks dropped; an empty list is "not configured".
 export function normalizeAcceptance(value) {
