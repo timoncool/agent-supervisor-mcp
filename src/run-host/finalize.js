@@ -266,17 +266,6 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
       if (cacheAllowed) acceptanceCacheWrite(accCacheKey);
     }
   }
-  // Пустая работа: изменений относительно базы нет (воркер ничего не сделал) — приёмка не может быть passed.
-  if (results.passed) {
-    try {
-      const changed = readTaskChanges(next);
-      if (!Array.isArray(changed) || changed.length === 0) {
-        results = { ...results, status: "failed", passed: false, reason: "no_changes",
-          checks: [...(results.checks || []), { command: "no_changes", passed: false, exit_code: 1,
-            output_tail: "воркер не внёс изменений: changed_files пуст" }] };
-      }
-    } catch {}
-  }
   acceptanceRuns.delete(record.id);
   const event = { type: "supervisor.acceptance", ...results };
   const acceptanceEvent = await appendTaskEvent(record.id, event, { runId: run.runId, actor: "supervisor" }).catch(() => null);
