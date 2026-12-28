@@ -185,13 +185,18 @@ async function runAcceptanceChecks(run, acceptance, batchTask, batchTree, gate) 
   acceptanceRuns.set(record.id, control);
   // A fresh MCP has no in-memory acceptance handle. Consume its durable
   // cancellation marker while a command runs, then stop subsequent checks.
+  let cancelCheckBusy = false;
   const cancellationWatch = setInterval(async () => {
-    const current = await getTask(record.id).catch(() => null);
-    if (current?.cancel_requested_at) {
-      control.cancelled = true;
-      control.kill?.();
-    }
-  }, 100);
+    if (cancelCheckBusy) return; // не допускаем наложения тиков async-интервала
+    cancelCheckBusy = true;
+    try {
+      const current = await getTask(record.id).catch(() => null);
+      if (current?.cancel_requested_at) {
+        control.cancelled = true;
+        control.kill?.();
+      }
+    } finally { cancelCheckBusy = false; }
+  }, 1000);
   try {
     let review;
     if (gate) {
