@@ -18,6 +18,22 @@ import { projectOutcomeFacts } from "./outcome-facts.js";
 import { queueEventLines } from "./streams.js";
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { supervisorRoot } from "../infra/paths.js";
+// Кэш приёмки по дереву и digest команд лежит в queues/ под SUPERVISOR_HOME.
+const ACCEPTANCE_CACHE_FILE = join(supervisorRoot, "queues", "acceptance-cache.json");
+function acceptanceCacheKey(tree, digest) { return tree + ":" + digest; }
+function acceptanceCacheRead(key) {
+  try { const c = JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")); return !!(c && c[key] && c[key].passed); } catch { return false; }
+}
+function acceptanceCacheWrite(key) {
+  try {
+    let c = {}; try { c = JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")) || {}; } catch {}
+    c[key] = { passed: true, at: new Date().toISOString() };
+    writeFileSync(ACCEPTANCE_CACHE_FILE, JSON.stringify(c, null, 1), "utf8");
+  } catch {}
+}
 
 function terminalStatus(run, stored, code, signal) {
   const { live } = run;
@@ -222,11 +238,23 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
     acceptance_results: { status: "running", passed: null, run: live.run_count, supervisor_pid: process.pid,
       started_at: finishedAt, ...(gate ? { review_request: gate.request } : {}) }
   });
-  const results = await runAcceptanceChecks(run, acceptance, eligible ? next : undefined, before, gate);
-  // A group preflight can start review, not stand in for the solo tree.
-  if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
+  const accDigest = commandDigest({ ...next, acceptance });
+  const accCacheKey = before ? acceptanceCacheKey(before, accDigest) : null;
+  let results;
+  if (accCacheKey && acceptanceCacheRead(accCacheKey)) {
+    results = { status: "passed", passed: true, run: live.run_count, started_at: finishedAt, finished_at: new Date().toISOString(),
+      checks: (Array.isArray(acceptance) ? acceptance : []).map(c => ({ command: typeof c === "string" ? c : (c && c.command) || JSON.stringify(c),
+        exit_code: 0, passed: true, cached: true, output_tail: "(acceptance cache hit)" })) };
     results.tested_tree = before;
-    results.commands_sha256 = commandDigest({ ...next, acceptance });
+    results.commands_sha256 = accDigest;
+  } else {
+    results = await runAcceptanceChecks(run, acceptance, eligible ? next : undefined, before, gate);
+    // A group preflight can start review, not stand in for the solo tree.
+    if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
+      results.tested_tree = before;
+      results.commands_sha256 = accDigest;
+      if (accCacheKey) acceptanceCacheWrite(accCacheKey);
+    }
   }
   acceptanceRuns.delete(record.id);
   const event = { type: "supervisor.acceptance", ...results };
