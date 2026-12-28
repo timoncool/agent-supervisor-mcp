@@ -27,4 +27,3 @@ test("an invalid final report is retried once with a re-emit prompt", async () =
     assert.equal(again.recoveries.length, 0, "a second run is not retried a second time");
   });
 });
-

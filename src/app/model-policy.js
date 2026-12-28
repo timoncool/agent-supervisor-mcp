@@ -7,7 +7,9 @@ export function loadPolicy(home = process.env.SUPERVISOR_HOME) {
   if (!existsSync(path)) return null;
   const policy = JSON.parse(readFileSync(path, "utf8"));
   if (policy.version !== 1) throw Error("unsupported_model_policy");
-  for (const name of ["lead", "standard", "complex", "mechanical", "review", "critical", "economy", "escalation"]) {
+  const roles = ["lead", "standard", "complex", "mechanical", "review", "critical", "economy"];
+  const names = policy.roles?.escalation === undefined ? roles : [...roles, "escalation"];
+  for (const name of names) {
     const role = policy.roles?.[name];
     if (!/^(?:gpt-[a-z0-9.-]+|[a-z0-9][a-z0-9_-]*\/[a-z0-9][a-z0-9._-]*)$/.test(role?.model ?? "") ||
         !["low", "medium", "high", "xhigh", "max"].includes(role?.effort)) throw Error("invalid_role:" + name);

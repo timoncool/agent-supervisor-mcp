@@ -25,7 +25,7 @@ test("receipt index preserves historical and typed recovery events and excludes 
   assert.deepEqual(db.prepare("SELECT * FROM task_events ORDER BY id").all(), before);
   assert.equal(old.length, 12);
   assert.ok(db.prepare("EXPLAIN QUERY PLAN " + sql).all("a").some(r => r.detail.includes("idx_task_events_flow")));
-  add.run("a", "run-a-3", seq++, "supervisor", "supervisor.acceptance", "{}");
+  add.run("a", "run-a-3", seq, "supervisor", "supervisor.acceptance", "{}");
   assert.equal(db.prepare(sql).all("a").length, old.length + 1);
   assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
 });

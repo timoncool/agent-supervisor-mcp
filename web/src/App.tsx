@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMediaQuery } from "@base-ui-components/react/unstable-use-media-query";
 import { AnimatePresence } from "motion/react";
 import { useOverview, useSession } from "./api";
 import { RailDrawer } from "./components/RailDrawer";
 import { SessionRail } from "./components/SessionRail";
 import { SessionBoard } from "./components/SessionBoard";
-import { WorkerDrawer } from "./components/WorkerDrawer";
 import { HoverProvider } from "./components/HoverCard";
 import { Resizer, readDrawerWidth } from "./components/Resizer";
-import { StatsScreen } from "./components/StatsScreen";
 import { common } from "./i18n/common";
 import { useT } from "./lib/i18n";
+
+// Keep the AI chat client, Markdown parser and statistics off the board's
+// initial download. These module identities must survive route changes.
+const WorkerDrawer = lazy(async () => ({ default: (await import("./components/WorkerDrawer")).WorkerDrawer }));
+const StatsScreen = lazy(async () => ({ default: (await import("./components/StatsScreen")).StatsScreen }));
 
 // Location lives in the hash so a worker can be linked and the page stays a
 // single static file: #/s/<session>, #/s/<session>/w/<worker> or #/stats
@@ -150,7 +153,7 @@ export function App() {
         </RailDrawer>
       )}
       <main ref={mainRef} className="min-h-0 min-w-0 outline-none md:col-start-2 md:row-start-1" tabIndex={-1} inert={overlayWorker}>
-        {route.stats && <StatsScreen />}
+        {route.stats && <Suspense fallback={<p role="status" className="p-8 text-label-2">{t("loading")}</p>}><StatsScreen /></Suspense>}
         {!route.stats && overviewError && <p className="t-subhead p-8 text-red">{t("backendDown", { message: overviewError.message })}</p>}
         {!route.stats && !overviewError && !session && !sessionError && <p className="t-subhead p-8 text-label-2">{overview ? t("pickSession") : t("loading")}</p>}
         {!route.stats && sessionError && <p className="t-subhead p-8 text-red">{t("sessionError", { message: sessionError.message })}</p>}
@@ -173,11 +176,13 @@ export function App() {
         className={`min-h-0 overflow-hidden ${phoneWorker ? "fixed inset-0 z-40 bg-bg" : overlayWorker ? "relative z-10 col-start-2 row-start-1 bg-bg" : "col-start-4 row-start-1"} ${drawerOpen ? "" : "hidden md:block"}`}
         inert={!drawerOpen}
       >
-        <AnimatePresence>
-          {drawerOpen && route.worker && (
-            <WorkerDrawer key={route.worker} workerId={route.worker} modal={phoneWorker} focusClose={overlayWorker} onClose={closeWorker} onOpenWorker={(id) => go(sessionId, id)} />
-          )}
-        </AnimatePresence>
+        <Suspense fallback={<p role="status" className="p-8 text-label-2">{t("loading")}</p>}>
+          <AnimatePresence>
+            {drawerOpen && route.worker && (
+              <WorkerDrawer key={route.worker} workerId={route.worker} modal={phoneWorker} focusClose={overlayWorker} onClose={closeWorker} onOpenWorker={(id) => go(sessionId, id)} />
+            )}
+          </AnimatePresence>
+        </Suspense>
       </div>
     </div>
     </HoverProvider>

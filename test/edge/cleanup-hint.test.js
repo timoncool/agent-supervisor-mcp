@@ -34,4 +34,3 @@ test("poll_workers reports the cleanup backlog and its command", async () => {
     assert.equal((await call("poll_workers", { cursor: "observer" })).cleanup, undefined, "the switch turns the hint off");
   });
 });
-

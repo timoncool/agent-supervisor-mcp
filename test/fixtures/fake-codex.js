@@ -129,7 +129,12 @@ async function main() {
     emit({ type: "item.completed", item: { id: "item_0", type: "error", message: "Codex is ignoring 1 unrecognized configuration setting." } });
     emit({ type: "turn.started" });
     if (scenario === "side-chat-hang") {
-      setInterval(() => {}, 1000);
+      // Windows does not deliver SIGTERM to grandchildren on a server
+      // crash. A deliberately hanging fixture must not become an orphan.
+      const parent = process.ppid;
+      const lifetime = setInterval(() => {
+        try { process.kill(parent, 0); } catch { clearInterval(lifetime); }
+      }, 500);
       return;
     }
     emit({ type: "item.completed", item: { id: "item_1", type: "reasoning", text: `thinking about: ${question}` } });

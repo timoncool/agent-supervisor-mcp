@@ -6,7 +6,9 @@
 
 *One lead. Parallel workers. A review before each merge.*
 
-**Give Codex or Claude Code several independent tasks. Each worker edits a separate Git worktree. See who is coding, which tests are running and what needs your review.**
+**Give Codex or Claude Code several independent tasks. Each worker edits a separate Git worktree. See who is coding, which tests are running and what has reached Git.**
+
+[Autonomous queue: diagnose stalls, tune concurrency and batch Cargo checks](docs/cargo-throughput.md). With a complete registered contract and an authorized local target, the owner handles dispatch, review, repair and verified local landing without a chat driving each step.
 
 [![Quick start](https://img.shields.io/badge/Quick_start-Codex_·_Claude_Code-7c3aed?style=for-the-badge)](#quick-start)
 [![Queue examples](https://img.shields.io/badge/Examples-Rolling_queue-0078D6?style=for-the-badge)](examples/rolling-queue/README.md)
@@ -235,7 +237,7 @@ I build open-source software and do AI research. Most of what I create is free a
 <a href="https://app.lava.top/products/b2b5622d-76aa-4f3f-a551-863974877dc5/46fa7e6f-7a34-4c7c-b171-fab47d03eae0?currency=USD"><img src=".github/donate/en-lava-button-7bb523e7.svg" alt="From any country, including China. One-time donation · Monthly support. Visa · Mastercard · Apple Pay · PayPal · JCB · Diners Club · Discover · PIX · SEPA · iDEAL / Wero · Bancontact · MB WAY · Mir · SBP" width="450"></a>&nbsp;&nbsp;<a href="https://boosty.to/neuro_art"><img src=".github/donate/en-boosty-button-024a53dd.svg" alt="From Russia, Belarus or CIS. Monthly subscription. Visa / Mastercard from any country (USD, EUR) · Russian cards (Mir) · SBP · SberPay" width="370"></a>
 </p>
 <p>
-<a href="https://github.com/timoncool/ACE-Step-Studio/blob/main/DONATE.md"><b>All the ways to support, with instructions</b></a> · <a href="https://timoncool.github.io/ACE-Step-Studio/donate.html">on the site</a>
+<a href="https://github.com/timoncool/timoncool/blob/main/DONATE.md"><b>All the ways to support, with instructions</b></a> · <a href="https://timoncool.github.io/ACE-Step-Studio/donate.html">on the site</a>
 </p>
 <!-- donate:end -->
 

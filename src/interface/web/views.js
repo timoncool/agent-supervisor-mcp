@@ -137,6 +137,7 @@ function sessionRow(key, tasks, meta = null) {
 
 function queueTaskRow(task) {
   return {
+    ...(task.manual_check ? { non_coding: true } : {}),
     id: task.id,
     status: task.status ?? "pending",
     phase: task.phase ?? task.status ?? "pending",
@@ -180,7 +181,7 @@ export function readQueuesOverview() {
         mtime,
         updated_at: new Date(mtime).toISOString(),
         lead_limit: Number.isInteger(queue.maxAwaitingLead) ? queue.maxAwaitingLead : null,
-        dispatcher: queue.maxAwaitingLead != null ? dispatcherState(path) : null,
+        dispatcher: queue.maxAwaitingLead != null || existsSync(path + ".automation") ? dispatcherState(path) : null,
         tasks: queue.tasks.map(queueTaskRow)
       });
     } catch {
@@ -190,7 +191,8 @@ export function readQueuesOverview() {
   entries.sort((a, b) => b.mtime - a.mtime);
   // File visibility follows the plan even if the store is locked during this poll.
   return projectQueues(entries)
-    .filter((_, index) => index < 6 || entries[index].tasks.some(task => ["running", "pending", "done"].includes(task.status)))
+    .filter((entry, index) => entry.activity || index < 6 ||
+      entries[index].tasks.some(task => ["running", "pending", "done"].includes(task.status)))
     .map(({ mtime: _mtime, ...entry }) => entry);
 }
 

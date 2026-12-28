@@ -1,13 +1,15 @@
 // The only place, besides git.js, that touches node:child_process. Everything
 // else asks for a process through these names, which keeps blocking calls and
 // platform-specific process handling in one file.
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 export const runSync = execFileSync;
 export const runFile = execFile;
 export const spawnProcess = spawn;
+// Keep the native ESM binding live for process instrumentation.
+export { spawnSync as spawnProcessSync };
 
 // A Windows run host is started inside its parent's hidden console; its children
 // must share that console, because a console of their own shows a window.

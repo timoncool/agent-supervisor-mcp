@@ -12,8 +12,8 @@ test("twenty active workers with Windows paths and Chinese descriptions fit 7000
       VALUES (?,?,'codex','running','starting',?,?,'read-only','test',?,?,'unused',?,?,?,?)`);
     const now = new Date().toISOString();
     for (let i = 0; i < 20; i++) {
-      const path = `C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\overview\\${i}`;
-      statement.run(`codex-1791893875707-${String(i).padStart(8,"0")}`, `很长的中文标题第${i}号worker负责改造状态机与并发稳定性`, home, home, now, now, process.pid,
+      const path = `X:\\fixtures\\sample\\temporary\\workdir\\overview\\${i}`;
+      statement.run(`example-worker-test-${String(i).padStart(8,"0")}`, `很长的中文标题第${i}号worker负责改造状态机与并发稳定性`, home, home, now, now, process.pid,
         `这是第${i}个worker的很长的目标描述，用来压测概览接口的预算控制能力`, "正在开始执行工作任务", JSON.stringify([path]));
     }
     db.close();

@@ -219,4 +219,3 @@ test("a declared root is stored and passed resolved, and unusable ones are refus
   });
   await assertWorkerRoots(fixture, [custom], isWindows ? 1 : 2);
 });
-

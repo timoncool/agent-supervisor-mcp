@@ -58,7 +58,7 @@ test("the cleanup CLI removes landed worktrees, keeps unsaved edits through the 
   assert.equal(applied.applied[0].item_id, landed.id);
   assert(!existsSync(workers.landed.worktree_path));
   assert(existsSync(workers.edited.worktree_path), "a review item is never removed");
-  assert.notEqual(git(dir, ["branch", "--list", `worker/${workers.landed.id}`]), "", "branch is retained");
+  assert.equal(git(dir, ["branch", "--list", `worker/${workers.landed.id}`]), "", "landed branch is retired");
   assert(existsSync(logPath), "JSONL is retained");
   const db = openStore(home);
   assert.equal(db.prepare("SELECT count(*) AS count FROM tasks WHERE id = ?").get(workers.landed.id).count, 1, "task row is retained");

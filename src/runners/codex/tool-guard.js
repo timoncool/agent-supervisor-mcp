@@ -184,4 +184,3 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse",
     permissionDecision: decision.allow ? "allow" : "deny", permissionDecisionReason: decision.reason } }) + "\n");
 }
-
