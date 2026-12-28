@@ -33,7 +33,7 @@ test("cleanup MCP plans, revalidates fingerprints and retains ledger history", a
   execFileSync("git", ["init", "--bare", "-q", remotePath]);
   git(dir, ["remote", "add", "origin", remotePath]);
   git(dir, ["push", "-q", "-u", "origin", "main"]);
-  await withMcp({ SUPERVISOR_HOME: home, FAKE_CODEX_SCENARIO: "commit-in-worktree" }, async ({ call }) => {
+  await withMcp({ SUPERVISOR_HOME: home, FAKE_CODEX_SCENARIO: "commit-in-worktree", AGENT_SUPERVISOR_NO_AUTO_CLEANUP: "1" }, async ({ call }) => {
     const worker = await readyWorker(home, call, dir, "origin");
     const plan = await call("cleanup", { task_ids: [worker.id], action: "plan" });
     assert.equal(plan.summary.safe, 1);

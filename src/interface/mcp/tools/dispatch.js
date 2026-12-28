@@ -18,6 +18,7 @@ export const preflightWorkerTool = defineTool("preflight_worker", {
     runner: z.string().optional(),
     model: z.string().optional(),
     reasoning_effort: effort,
+    worker_profile: z.enum(["standard", "complex", "mechanical", "economy", "escalation"]).optional(),
     workspace: workspaceShape,
     sandbox: sandboxShape,
     context: contextShape,
@@ -50,6 +51,7 @@ export const createWorkerTool = defineTool("create_worker", {
     runner: z.string().optional(),
     model: z.string().optional(),
     reasoning_effort: effort,
+    worker_profile: z.enum(["standard", "complex", "mechanical", "economy", "escalation"]).optional(),
     session: group("{id, title, note}: one id per batch"),
     workspace: workspaceShape,
     sandbox: sandboxShape,
@@ -74,12 +76,15 @@ export const resumeWorkerTool = defineTool("resume_worker", {
   inputSchema: {
     task_id: z.string(),
     prompt: z.string(),
+    expected_run: z.number().int().positive().optional().describe("Resume only this settled attempt, and never after delivery"),
     rebase_onto: z.string().optional().describe("Commit or branch to rebase the worktree onto before continuing"),
+    return_conflict: z.boolean().optional().describe("Only with expected_run and a pinned rebase_onto. Send owned text conflicts to the original worker as a private draft; otherwise refuse on conflict."),
     context_files: z.array(z.object({ path: z.string(), sha256: z.string().optional() })).max(20).optional().describe("Replaces the worker's context files"),
     acceptance: acceptanceShape.describe("Replaces the stored acceptance commands; an empty list clears them")
   }
 }, (args) => run(resumeCodexWorkerOp, {
-  task_id: args.task_id, prompt: args.prompt, rebaseOnto: args.rebase_onto, context: args.context_files,
+  task_id: args.task_id, prompt: args.prompt, expectedRun: args.expected_run, rebaseOnto: args.rebase_onto,
+  returnConflict: args.return_conflict, context: args.context_files,
   acceptance: acceptanceCommands(args.acceptance?.commands)
 }));
 

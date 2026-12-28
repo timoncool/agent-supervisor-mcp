@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, symlink } from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { join, posix, sep, win32 } from "node:path";
 import { EXPLICIT_ONLY_DIRS, cacheRoots, resolveWritableRoot, symlinkComponents } from "../../src/infra/sandbox-roots.js";
 import { dispatchArgs, makeRepo, tempHome, waitFor, withMcp } from "./helpers.js";
 
@@ -105,45 +105,98 @@ test("the automatic roots can be switched off", () => {
 });
 
 
-function writableRootsOf(args) {
-  const flag = args.find((arg) => arg.startsWith("sandbox_workspace_write.writable_roots="));
-  return flag ? JSON.parse(flag.slice("sandbox_workspace_write.writable_roots=".length)) : [];
+async function rootsFixture(policy) {
+  const home = await tempHome("supervisor-cache-");
+  const dirs = {
+    SUPERVISOR_HOME: join(home, "supervisor"),
+    SUPERVISOR_WORKTREES_DIR: join(home, "worktrees"),
+    HOME: join(home, "user"),
+    USERPROFILE: join(home, "profile"),
+    TEMP: join(home, "temp"),
+    TMP: join(home, "tmp"),
+    TMPDIR: join(home, "tmpdir"),
+    LOCALAPPDATA: join(home, "local"),
+    APPDATA: join(home, "roaming"),
+    XDG_CACHE_HOME: join(home, "xdg-cache"),
+    GOCACHE: join(home, "go-cache"),
+    CODEX_HOME: join(home, "codex"),
+    npm_config_cache: join(home, "npm-cache")
+  };
+  dirs.CARGO_HOME = join(isWindows ? dirs.USERPROFILE : dirs.HOME, ".cargo");
+  for (const dir of Object.values(dirs)) await mkdir(dir, { recursive: true });
+  const { dir: repo } = await makeRepo(join(home, "repo"));
+  const env = { ...dirs, ...policy, FAKE_CODEX_SCENARIO: "happy", FAKE_CODEX_ARGS_LOG: join(home, "codex-args.jsonl") };
+  return { home, repo, env };
 }
 
-test("every writable root a worker receives is symlink-free", async () => {
-  const home = await tempHome("supervisor-cache-");
-  const cache = join(home, "xdg-cache");
-  await mkdir(cache, { recursive: true });
-  const argsLog = join(home, "codex-args.jsonl");
-  const { dir: repo } = await makeRepo(join(home, "repo"));
-  // The platform picks its own variable: XDG_CACHE_HOME on unix, LOCALAPPDATA
-  // on Windows.
-  const cacheEnv = isWindows ? { LOCALAPPDATA: cache } : { XDG_CACHE_HOME: cache };
-  await withMcp({ SUPERVISOR_HOME: home, ...cacheEnv, FAKE_CODEX_ARGS_LOG: argsLog }, async ({ call }) => {
-    const worker = await call("create_worker", dispatchArgs("cache-roots", repo, {}));
-    await waitFor(call, worker.id, (task) => task.status === "completed" && task.exit_code != null);
+async function waitForSuccess(call, worker) {
+  assert.ok(worker.id, "worker must be created");
+  const task = await waitFor(call, worker.id, (task) => task.status === "completed" && task.exit_code != null);
+  assert.equal(task.exit_code, 0);
+}
+
+async function assertWorkerRoots({ home, env }, expected, runCount) {
+  const log = await readFile(env.FAKE_CODEX_ARGS_LOG, "utf8");
+  const runs = log.trim().split("\n").map((line) => JSON.parse(line).args)
+    .filter((args) => args.includes("--output-schema"));
+  assert.equal(runs.length, runCount, "each worker must reach the fake CLI with --output-schema");
+  const prefix = "sandbox_workspace_write.writable_roots=";
+  const boundary = realpathSync(home) + sep;
+  const allowed = new Set(expected.map((dir) => realpathSync(dir)));
+  for (const args of runs) {
+    const flags = args.filter((arg) => arg.startsWith(prefix));
+    if (!expected.length) {
+      assert.equal(flags.length, 0, "an empty grant must omit writable_roots");
+      continue;
+    }
+    assert.equal(flags.length, 1, "expected one writable_roots argument");
+    const roots = JSON.parse(flags[0].slice(prefix.length));
+    assert.ok(Array.isArray(roots));
+    assert.equal(roots.length, expected.length);
+    assert.equal(new Set(roots).size, roots.length, "writable roots must be unique");
+    for (const entry of roots) {
+      assert.equal(typeof entry, "string");
+      assert.ok(entry.startsWith(boundary), "root must be inside the fixture");
+      assert.ok(allowed.has(entry), "root must match a pre-created fixture directory");
+      assert.ok(statSync(entry).isDirectory());
+      assert.equal(entry, realpathSync(entry));
+      assert.deepEqual(symlinkComponents(entry), [], "each writable root must be symlink-free");
+    }
+  }
+}
+
+async function runCacheWorker(policy) {
+  const fixture = await rootsFixture(policy);
+  const { repo, env } = fixture;
+  await withMcp(env, async ({ call }) => {
+    const worker = await call("create_worker", dispatchArgs("cache-roots", repo, { owned_paths: [repo] }));
+    await waitForSuccess(call, worker);
   });
-  const runs = (await readFile(argsLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line).args);
-  const run = runs.find((args) => args.includes("--output-schema"));
-  assert.ok(run, "the worker run reached Codex");
-  const roots = writableRootsOf(run);
-  assert.ok(roots.includes(realpathSync(cache)), `the cache directory must be writable, got ${JSON.stringify(roots)}`);
-  for (const entry of roots) assert.deepEqual(symlinkComponents(entry), [], `${entry} must have no symlink component`);
+  return fixture;
+}
+
+test("disabled automatic caches omit writable_roots", async () => {
+  const fixture = await runCacheWorker({ SUPERVISOR_NO_AUTO_CACHE_ROOTS: "1" });
+  await assertWorkerRoots(fixture, [], 1);
+});
+
+test("enabled automatic caches grant only symlink-free fixture roots", async () => {
+  const fixture = await runCacheWorker({ SUPERVISOR_NO_AUTO_CACHE_ROOTS: "0" });
+  const { env } = fixture;
+  await assertWorkerRoots(fixture, [isWindows ? env.LOCALAPPDATA : env.XDG_CACHE_HOME, env.GOCACHE, env.CARGO_HOME], 1);
 });
 
 test("a declared root is stored and passed resolved, and unusable ones are refused", async () => {
-  const home = await tempHome("supervisor-extra-root-");
+  const fixture = await rootsFixture({ SUPERVISOR_NO_AUTO_CACHE_ROOTS: "1" });
+  const { home, repo, env } = fixture;
   const custom = join(home, "m2-repository");
   await mkdir(custom, { recursive: true });
-  const argsLog = join(home, "codex-args.jsonl");
-  const { dir: repo } = await makeRepo(join(home, "repo"));
-  await withMcp({ SUPERVISOR_HOME: home, FAKE_CODEX_ARGS_LOG: argsLog }, async ({ call }) => {
+  await withMcp(env, async ({ call }) => {
     const worker = await call("create_worker", dispatchArgs("extra-root", repo, {
       sandbox: { mode: "workspace-write", writable_roots: [custom] },
       owned_paths: [repo]
     }));
-    assert.ok(worker.id, JSON.stringify(worker).slice(0, 300));
-    await waitFor(call, worker.id, (task) => task.status === "completed" && task.exit_code != null);
+    await waitForSuccess(call, worker);
     const relative = await call("create_worker", dispatchArgs("bad-root", repo, {
       sandbox: { mode: "workspace-write", writable_roots: ["relative/cache"] },
       owned_paths: [repo]
@@ -161,15 +214,9 @@ test("a declared root is stored and passed resolved, and unusable ones are refus
         sandbox: { mode: "workspace-write", writable_roots: [link] },
         owned_paths: [repo]
       }));
-      assert.ok(viaLink.id, JSON.stringify(viaLink).slice(0, 300));
-      await waitFor(call, viaLink.id, (task) => task.status === "completed" && task.exit_code != null);
+      await waitForSuccess(call, viaLink);
     }
   });
-  const runs = (await readFile(argsLog, "utf8")).trim().split("\n").map((line) => JSON.parse(line).args);
-  for (const args of runs.filter((entry) => entry.includes("--output-schema"))) {
-    const roots = writableRootsOf(args);
-    assert.ok(roots.includes(realpathSync(custom)), `the declared directory must be writable, got ${JSON.stringify(roots)}`);
-    for (const entry of roots) assert.deepEqual(symlinkComponents(entry), [], `${entry} must have no symlink component`);
-  }
+  await assertWorkerRoots(fixture, [custom], isWindows ? 1 : 2);
 });
 

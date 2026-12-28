@@ -14,6 +14,7 @@ export const EMPTY_TOTALS: Totals = {
   reworks: 0,
   fable: 0,
   manual_fixes: 0,
+  manual_landings: 0,
   review_ok: 0,
   lead_notes: 0,
   input_tokens: 0,
@@ -133,7 +134,9 @@ export function tileValues(data: StatsResponse, format: StatsFormatters, t: Tran
       label: t("series.landed"),
       value: format.number(landed),
       suffix: t("tile.ofTasks", { n: format.number(tasks) }),
-      detail: t("tile.landedDetail", { n: format.number(total.acceptance_failed), m: format.number(total.failed) })
+      detail: t("tile.landedDetail", {
+        n: format.number(total.acceptance_failed), m: format.number(total.failed), manual: format.number(total.manual_landings ?? 0)
+      })
     },
     {
       label: t("tile.codexTokens"),

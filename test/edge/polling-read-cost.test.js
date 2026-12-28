@@ -25,7 +25,7 @@ try {
     insert.run("old-" + i, "historical " + i, "completed", process.env.SUPERVISOR_HOME,
       process.env.SUPERVISOR_HOME, "large prompt ".repeat(1000), "2026-12-01", "2026-12-01",
       "thread-" + i, null, null, 0, JSON.stringify([{ command: "one" }, { command: "two" }]),
-      JSON.stringify({ status: "passed", checks: [{ output_tail: "large evidence ".repeat(1000) }] }),
+      JSON.stringify({ status: "passed", run: i === 1 ? 2 : undefined, checks: [{ output_tail: "large evidence ".repeat(1000) }] }),
       JSON.stringify(["src/old.ts"]), "history");
   }
   insert.run("live", "live", "running", process.env.SUPERVISOR_HOME, process.env.SUPERVISOR_HOME,
@@ -53,6 +53,7 @@ test("summary reads keep counts and scopes without materialising prompts or chec
   assert.equal(row.prompt, undefined);
   assert.deepEqual(row.commands, []);
   assert.deepEqual(row.acceptance_results, { status: "passed" });
+  assert.deepEqual(rows.find(r => r.id === "old-1").acceptance_results, { status: "passed", run: 2 });
   assert.deepEqual(row.owned_paths, ["src/old.ts"]);
   const detail = await getTask("old-0");
   assert.equal(detail.commands.length, 2);
@@ -60,4 +61,3 @@ test("summary reads keep counts and scopes without materialising prompts or chec
   assert.ok(detail.acceptance_results.checks[0].output_tail.length > 10000);
   assert.equal(detail.goal_status, "active", "detail still reads the fresh native goal");
 });
-

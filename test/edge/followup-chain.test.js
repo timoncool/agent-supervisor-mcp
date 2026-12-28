@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { dispatchArgs, git, makeRepo, tempHome, waitFor, waitForRunHostExit, withMcp } from "./helpers.js";
+import { dispatchArgs, git, makeRepo, openStore, tempHome, waitFor, waitForRunHostExit, withMcp } from "./helpers.js";
 
 test("a follow-up starts from the parent worker branch and sees its commits", async () => {
   const home = await tempHome("supervisor-followup-base-");
@@ -58,6 +58,7 @@ test("land_worker can land an unlanded follow-up chain root first", async () => 
     await writeFile(join(parent.worktree_path, "parent.txt"), "parent\n");
     git(parent.worktree_path, ["add", "parent.txt"]);
     git(parent.worktree_path, ["commit", "-q", "-m", "parent"]);
+    const parentOriginal = git(parent.worktree_path, ["rev-parse", "HEAD"]);
 
     const child = await call("create_worker", {
       followup_of: parent.id,
@@ -71,27 +72,52 @@ test("land_worker can land an unlanded follow-up chain root first", async () => 
     await writeFile(join(child.worktree_path, "child.txt"), "child\n");
     git(child.worktree_path, ["add", "child.txt"]);
     git(child.worktree_path, ["commit", "-q", "-m", "child"]);
+    const childOriginal = git(child.worktree_path, ["rev-parse", "HEAD"]);
 
+    const before = git(dir, ["rev-parse", "HEAD"]);
     const partial = await call("land_worker", { task_id: child.id });
     assert.equal(partial.error, "followup_parents_not_landed", JSON.stringify(partial));
+    assert.equal(git(dir, ["rev-parse", "HEAD"]), before);
+    assert.equal(git(parent.worktree_path, ["rev-parse", "HEAD"]), parentOriginal);
+    assert.equal(git(child.worktree_path, ["rev-parse", "HEAD"]), childOriginal);
+    assert.equal((await readFile(join(child.worktree_path, "child.txt"), "utf8")).trim(), "child");
+
     const landed = await call("land_worker", { task_id: child.id, include_followup_parents: true });
     assert.ok(!landed.error, JSON.stringify(landed));
     assert.equal(landed.chain.length, 2, JSON.stringify(landed));
+    const parentTarget = git(dir, ["rev-parse", "HEAD^"]);
+    const childTarget = git(dir, ["rev-parse", "HEAD"]);
+    assert.equal(git(dir, ["rev-parse", "HEAD^^"]), before);
+    assert.deepEqual(landed.chain.map(entry => entry.head), [parentTarget, childTarget]);
     assert.equal((await readFile(join(dir, "parent.txt"), "utf8")).trim(), "parent");
     assert.equal((await readFile(join(dir, "child.txt"), "utf8")).trim(), "child");
-    assert(existsSync(join(parent.worktree_path, "parent.txt")));
-    assert(existsSync(join(child.worktree_path, "child.txt")));
+    assert.equal(existsSync(parent.worktree_path), false, JSON.stringify(landed));
+    assert.equal(existsSync(child.worktree_path), false, JSON.stringify(landed));
 
-    // A worker-side HEAD is never equal to the target-side cherry-pick SHA.
-    // Re-running the chain must prove the already-landed tasks from their
-    // patches, not from an impossible HEAD comparison.
     const again = await call("land_worker", { task_id: child.id, include_followup_parents: true });
     assert.ok(!again.error, JSON.stringify(again));
-    assert.deepEqual(again.chain.map((entry) => entry.skipped), ["already_in_target", "already_in_target"], JSON.stringify(again));
-    git(dir, ["worktree", "remove", parent.worktree_path]);
-    const withoutParentTree = await call("land_worker", { task_id: child.id, include_followup_parents: true });
-    assert.ok(!withoutParentTree.error, JSON.stringify(withoutParentTree));
-    assert.equal(withoutParentTree.chain[0].skipped, "already_landed");
+    assert.deepEqual(again.chain.map(entry => entry.skipped), ["already_landed", "already_landed"], JSON.stringify(again));
+    assert.deepEqual(again.chain.map(entry => entry.matched_head), [parentTarget, childTarget]);
+    assert.equal(git(dir, ["rev-parse", "HEAD"]), childTarget);
+    const db = openStore(home);
+    const receipts = db.prepare("SELECT payload FROM task_events WHERE task_id=? AND event_type='supervisor.landed'");
+    for (const [worker, original, target, name] of [
+      [parent, parentOriginal, parentTarget, "parent"],
+      [child, childOriginal, childTarget, "child"]
+    ]) {
+      const ref = `refs/heads/worker/${worker.id}`;
+      assert.equal(git(dir, ["rev-parse", ref]), original);
+      assert.equal(git(dir, ["show", `${ref}:${name}.txt`]), name);
+      const saved = await call("get_worker", { task_id: worker.id, include: ["result"] });
+      assert.equal(saved.landed.head, target);
+      const events = receipts.all(worker.id);
+      assert.equal(events.length, 1);
+      const proof = JSON.parse(events[0].payload);
+      assert.equal(proof.head, target);
+      assert.deepEqual(proof.matches, [{ original, target }]);
+      assert.equal(existsSync(worker.worktree_path), false);
+    }
+    db.close();
     git(dir, ["switch", "-c", "unrelated-target", "v-first"]);
     const wrongTarget = await call("land_worker", { task_id: child.id, include_followup_parents: true });
     assert.equal(wrongTarget.error, "followup_chain_land_failed", JSON.stringify(wrongTarget));

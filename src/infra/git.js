@@ -11,6 +11,7 @@ export function runGit(cwd, args, options = {}) {
   const output = execFileSync(gitBin(), argv, {
     encoding,
     timeout,
+    windowsHide: true,
     stdio: [input == null ? "ignore" : "pipe", "pipe", stderr],
     ...(input == null ? {} : { input }),
     ...(maxBuffer ? { maxBuffer } : {}),
@@ -26,7 +27,7 @@ export function runGitAsync(cwd, args, options = {}) {
   const { timeout = 60000, noOptionalLocks = false, rawPaths = false, maxBuffer, env, trim = true } = options;
   const argv = [...(noOptionalLocks ? ["--no-optional-locks"] : []), "-C", cwd, ...(rawPaths ? ["-c", "core.quotePath=false"] : []), ...args];
   return new Promise((resolveRun, rejectRun) => {
-    execFile(gitBin(), argv, { encoding: "utf8", timeout, ...(maxBuffer ? { maxBuffer } : {}), ...(env ? { env } : {}) }, (error, stdout, stderr) => {
+    execFile(gitBin(), argv, { encoding: "utf8", timeout, windowsHide: true, ...(maxBuffer ? { maxBuffer } : {}), ...(env ? { env } : {}) }, (error, stdout, stderr) => {
       if (!error) return resolveRun(trim ? stdout.trim() : stdout);
       error.message = `${error.message.split("\n")[0]}${stderr?.trim() ? `\n${stderr.trim()}` : ""}`;
       rejectRun(error);
@@ -42,7 +43,7 @@ const answered = (error) => typeof (error.status ?? error.code) === "number";
 
 export function gitSucceeds(cwd, args, { timeout = 15000 } = {}) {
   try {
-    execFileSync(gitBin(), ["-C", cwd, ...args], { stdio: "ignore", timeout });
+    execFileSync(gitBin(), ["-C", cwd, ...args], { stdio: "ignore", timeout, windowsHide: true });
     return true;
   } catch (error) {
     if (answered(error)) return false;
@@ -52,7 +53,7 @@ export function gitSucceeds(cwd, args, { timeout = 15000 } = {}) {
 
 export function gitSucceedsAsync(cwd, args, { timeout = 15000 } = {}) {
   return new Promise((resolveRun, rejectRun) => {
-    execFile(gitBin(), ["-C", cwd, ...args], { timeout }, (error) => {
+    execFile(gitBin(), ["-C", cwd, ...args], { timeout, windowsHide: true }, (error) => {
       if (!error) resolveRun(true);
       else if (answered(error)) resolveRun(false);
       else rejectRun(error);

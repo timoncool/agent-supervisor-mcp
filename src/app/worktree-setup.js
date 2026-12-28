@@ -1,14 +1,14 @@
 import { newWorkerBranch } from "../domain/worker-branch.js";
-import { gitBin, runGit } from "../infra/git.js";
-import { worktreesDir } from "../infra/paths.js";
+import { gitBin, runGit, runGitAsync } from "../infra/git.js";
+import { defaultWorktreesDir, worktreesDir } from "../infra/paths.js";
 import { runToExit } from "../infra/process.js";
 import { resolveWritableRoot } from "../infra/sandbox-roots.js";
 import { isPidAlive } from "../infra/store/tasks.js";
 import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, runAcceptance } from "./acceptance.js";
 import { WORKTREE_LOCK_TIMEOUT_MS } from "./run-state.js";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export function splitLines(buffer, chunk) {
@@ -66,7 +66,13 @@ export async function ensureWorktree(cwd, taskId, baseRef = null) {
     const branch = newWorkerBranch(taskId);
     await runToExit(gitBin(), ["-C", cwd, "worktree", "add", "--detach", taskWorktreeDir, baseCommit]);
     await runToExit(gitBin(), ["-C", taskWorktreeDir, "switch", "-c", branch]);
-    return { path: taskWorktreeDir, baseCommit };
+    const registration = {
+      root: worktreesDir,
+      physical_root: await realpath(worktreesDir),
+      project: await realpath(cwd),
+      common: await realpath(runGit(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))
+    };
+    return { path: taskWorktreeDir, baseCommit, registration };
   } catch (error) {
     const failure = new Error(`could not create isolated worker checkout: ${error.message}`);
     failure.code = "worktree_creation_failed";
@@ -106,7 +112,7 @@ export function requireDependencySetup({ kind, projectRoot, setup, commands }) {
   throw error;
 }
 
-export async function prepareWorktreeWorkspace(setup, projectRoot, worktreePath, taskId) {
+export async function prepareWorktreeWorkspace(setup, projectRoot, worktreePath, taskId, registration) {
   if (!setup) return;
   for (const link of setup.links) {
     if (!existsSync(link.source)) throw new Error(`workspace.setup link source does not exist: ${link.source}`);
@@ -135,6 +141,13 @@ export async function prepareWorktreeWorkspace(setup, projectRoot, worktreePath,
       const failing = result.checks.find((check) => !check.passed);
       throw new Error(`workspace.setup command failed: ${failing?.command ?? "unknown"}${failing?.output_tail ? `\n${failing.output_tail}` : ""}`);
     }
+    if (registration) {
+      try {
+        registration.ignored_digest = await ignoredSetupDigest(worktreePath, setup);
+      } catch (error) {
+        process.stderr.write(`[agent-supervisor] cannot certify ignored setup outputs for ${taskId}: ${error.message.split("\n")[0]}\n`);
+      }
+    }
   }
 }
 
@@ -150,6 +163,60 @@ export function workspaceSetupWriteRoots(record) {
     }
   }
   return roots;
+}
+
+export async function verifiedSetupLinks(path, setup) {
+  const links = [];
+  for (const link of setup?.links ?? []) {
+    const destination = resolve(path, link.path);
+    if (!insidePath(path, destination) || destination === path) throw new Error("invalid setup destination");
+    const parent = dirname(destination);
+    if (await realpath(parent) !== resolve(await realpath(path), relative(path, parent))) {
+      throw new Error("setup link parent redirected");
+    }
+    if (!(await lstat(destination)).isSymbolicLink() || resolve(parent, await readlink(destination)) !== resolve(link.source)) {
+      throw new Error(`setup link replaced: ${link.path}`);
+    }
+    links.push({ destination, source: link.source });
+  }
+  return links;
+}
+
+// Git for Windows can see a junction as a directory, even when it is empty
+// or hidden by ignore rules. Only descend into actual directories.
+export async function checkJunctions(path, links) {
+  const directories = [path];
+  while (directories.length) {
+    const parent = directories.pop();
+    for (const entry of await readdir(parent, { withFileTypes: true })) {
+      const full = join(parent, entry.name);
+      if (entry.isSymbolicLink()) {
+        if (!links.some(link => link.destination === full)) throw new Error("unexpected link in worktree");
+      } else if (entry.isDirectory()) directories.push(full);
+    }
+  }
+}
+
+// Only ignored files reproduced by setup, with exactly the original content,
+// are disposable. Never hash through a link to a shared dependency tree.
+export async function ignoredSetupDigest(path, setup) {
+  const exclude = (setup?.links ?? []).map(link => `:(exclude,literal)${link.path.replaceAll("\\", "/")}`);
+  const output = await runGitAsync(path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ".", ...exclude],
+    { trim: false, noOptionalLocks: true, timeout: 15000 });
+  if (!output) return null;
+  if (!setup?.commands?.length) throw new Error("unknown ignored files in worktree");
+  const hash = createHash("sha256");
+  const root = await realpath(path);
+  for (const file of output.split("\0").filter(Boolean)) {
+    const full = resolve(path, file);
+    if (!insidePath(path, full) || await realpath(full) !== resolve(root, file) || !(await lstat(full)).isFile()) {
+      throw new Error("ignored path is not a local file");
+    }
+    const content = createHash("sha256");
+    for await (const chunk of createReadStream(full)) content.update(chunk);
+    hash.update(file).update("\0").update(content.digest());
+  }
+  return hash.digest("hex");
 }
 
 function sleep(ms) {
@@ -196,8 +263,9 @@ async function breakAbandonedLock(lockPath) {
 
 export async function withWorktreeCreationLock(cwd, work) {
   const lockName = `create-${createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 24)}.lock`;
-  const lockPath = join(worktreesDir, lockName);
-  await mkdir(worktreesDir, { recursive: true });
+  // Dispatch, restore and cleanup can have different worktree roots.
+  const lockPath = join(defaultWorktreesDir, lockName);
+  await mkdir(defaultWorktreesDir, { recursive: true });
   const deadline = Date.now() + WORKTREE_LOCK_TIMEOUT_MS;
   while (true) {
     try {

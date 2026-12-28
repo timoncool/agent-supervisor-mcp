@@ -2,16 +2,18 @@
 // gather the evidence of what the run did, flag runs that need attention, run
 // acceptance and write the final row.
 import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, runAcceptance } from "../app/acceptance.js";
+import { acceptanceTree, commandDigest } from "../app/acceptance-tree.js";
 import { acceptanceRuns, cancelledTasks, processes } from "../app/run-state.js";
 import { TERMINAL_STATUSES } from "../domain/status.js";
 import { parseWorkerReportForRun } from "../domain/worker-report.js";
 import { captureExternalOutputs, compareExternalOutputs } from "../infra/external-output.js";
 import { appendTaskEvent, completeRunRecord } from "../infra/store/events.js";
 import { updateWorkItemDelivery } from "../infra/store/records.js";
-import { getTask } from "../infra/store/tasks.js";
+import { getTask, overlapAllowed } from "../infra/store/tasks.js";
 import { captureWorkspaceManifest } from "../infra/workspace-kind.js";
 import { readTaskChanges, snapshotTaskOutput } from "../infra/worktree.js";
 import { persist } from "./live-run.js";
+import { buildReview, preflightRejection, waitBuildReview } from "./build-review.js";
 import { projectOutcomeFacts } from "./outcome-facts.js";
 import { queueEventLines } from "./streams.js";
 import { createHash } from "node:crypto";
@@ -158,7 +160,7 @@ function failingCheckLabel(failing, results) {
   return `${failing.command.slice(0, 80)} exit ${why}`;
 }
 
-async function runAcceptanceChecks(run, acceptance) {
+async function runAcceptanceChecks(run, acceptance, batchTask, batchTree, gate) {
   const { record, live } = run;
   const control = { kill: null, cancelled: false, isCancelled: () => control.cancelled };
   acceptanceRuns.set(record.id, control);
@@ -172,14 +174,30 @@ async function runAcceptanceChecks(run, acceptance) {
     }
   }, 100);
   try {
-    return await runAcceptance(acceptance, {
+    let review;
+    if (gate) {
+      review = await waitBuildReview(gate, control.isCancelled);
+      if (review && acceptanceTree(batchTask) !== batchTree) review = undefined;
+      if (!control.cancelled) {
+        const rejection = preflightRejection(review, live.acceptance_results.started_at, live.run_count);
+        if (rejection) return rejection;
+        const { review_request, ...running } = live.acceptance_results;
+        await persist(run, { ...live, current_action: "Running acceptance",
+          acceptance_results: { ...running, ...(review ? { pre_review: review } : {}) } });
+      }
+    }
+    const result = await runAcceptance(acceptance, {
       cwd: record.cwd,
+      sharedWorker: overlapAllowed() ? record : undefined,
+      batchTask, batchTree,
       timeoutMs: live.acceptance_timeout_ms ?? DEFAULT_ACCEPTANCE_TIMEOUT_MS,
       run: live.run_count,
       taskId: record.id,
       baseCommit: live.base_commit,
       control
     });
+    if (review && !control.cancelled) result.pre_review = review;
+    return result;
   } finally {
     clearInterval(cancellationWatch);
   }
@@ -191,16 +209,25 @@ async function runAcceptanceChecks(run, acceptance) {
 // pid) leaves the row alone; the second records exit_code and the verdict.
 // changed_files is read before the checks run so build output they leave
 // behind is not counted as the worker's.
-async function settleWithAcceptance(run, next, acceptance, finishedAt) {
+export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
   const { record, live } = run;
+  const before = acceptanceTree(next);
+  const eligible = before && next.status === "completed" && next.exit_code === 0 && !next.attention_reason;
+  const gate = eligible && buildReview(next, before, acceptance);
   await persist(run, {
     ...next,
     exit_code: null,
     signal: null,
-    current_action: "Running acceptance",
-    acceptance_results: { status: "running", passed: null, run: live.run_count, supervisor_pid: process.pid, started_at: finishedAt }
+    current_action: gate ? "Review before build" : "Running acceptance",
+    acceptance_results: { status: "running", passed: null, run: live.run_count, supervisor_pid: process.pid,
+      started_at: finishedAt, ...(gate ? { review_request: gate.request } : {}) }
   });
-  const results = await runAcceptanceChecks(run, acceptance);
+  const results = await runAcceptanceChecks(run, acceptance, eligible ? next : undefined, before, gate);
+  // A group preflight can start review, not stand in for the solo tree.
+  if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
+    results.tested_tree = before;
+    results.commands_sha256 = commandDigest({ ...next, acceptance });
+  }
   acceptanceRuns.delete(record.id);
   const event = { type: "supervisor.acceptance", ...results };
   const acceptanceEvent = await appendTaskEvent(record.id, event, { runId: run.runId, actor: "supervisor" }).catch(() => null);
@@ -209,7 +236,8 @@ async function settleWithAcceptance(run, next, acceptance, finishedAt) {
   const finalRecord = {
     ...next,
     acceptance_results: results,
-    current_action: results.status === "passed"
+    current_action: results.pre_review?.verdict === "issues" ? "Review found defects; build not started"
+      : results.status === "passed"
       ? "Completed, acceptance passed"
       : results.status === "failed"
         ? `Acceptance failed: ${failingCheckLabel(failing, results)}`

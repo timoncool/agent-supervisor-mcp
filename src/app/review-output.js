@@ -1,3 +1,22 @@
+const text=value=>typeof value==="string" && value.trim().length>0;
+
+// Convert only an isolated, validated final response to the existing Supervisor format.
+export function decodeReport(raw) {
+  let report;
+  try { report=JSON.parse(raw); } catch { throw Error("invalid_json"); }
+  if(!text(report?.summary) || !Array.isArray(report.findings)) throw Error("invalid_report");
+  const {verdict,summary,findings}=report;
+  if(verdict==="blocked") throw Error("blocked: "+summary);
+  if(verdict!==(findings.length ? "issues" : "clean")) throw Error("inconsistent_verdict");
+  return {findings:findings.map(f=>{
+    if(![0,1,2,3].includes(f?.priority) || ![f.title,f.body,f.path].every(text) ||
+       !Number.isSafeInteger(f.line) || f.line<1 || /^\[P\d+\]/i.test(f.title.trim()))
+      throw Error("invalid_finding");
+    return {title:f.title,priority:f.priority,body:f.body,
+      code_location:{absolute_file_path:f.path,line_range:{start:f.line}}};
+  }),verdict,summary};
+}
+
 // CLI review can print the final response twice (stdout and stderr).
 // Only parse the last assistant message, never a tool's example report.
 export function parseReviewFindings(output) {
@@ -14,6 +33,7 @@ export function parseReviewFindings(output) {
       try { report = JSON.parse(block.slice(0,block.lastIndexOf('}')+1)); }
       catch { invalid(); }
       if (!Array.isArray(report.findings) ||
+          ('verdict' in report && report.verdict !== (report.findings.length ? 'issues' : 'clean')) ||
           (!report.findings.length && report.overall_correctness==='patch is incorrect')) invalid();
       for (const item of report.findings) {
         if (typeof item?.title !== 'string' || !item.title.trim()) invalid();
@@ -30,7 +50,7 @@ export function parseReviewFindings(output) {
     for (const [index,m] of bullets.entries()) {
       add(+m[1],tail.slice(m.index,bullets[index+1]?.index).trim());
     }
-    if (!bullets.length && (/"findings"\s*:|\[P[0-3]\]/.test(tail))) invalid();
+    if (!bullets.length && !/^(?:CLEAN\s*)+$/i.test(tail)) invalid();
   }
   const unique = [...findings.values()];
   return unique.filter(a => !unique.some(b =>

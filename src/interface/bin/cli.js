@@ -2,10 +2,13 @@
 import "../../app/compose.js";
 import { readFile } from "node:fs/promises";
 import { STOP_GRACE_MS } from "../../app/side-chat.js";
+import { existsSync } from "node:fs";
+const { replayQueueLandings } = await import(existsSync(new URL("../../../../_as/queue-wake-cli-d373796.mjs",import.meta.url))
+  ? "../../app/queue-land-event-cli-d373796.js" : "../../app/queue-land-event.js");
 import { TOOLS, OPTIONAL_TOOLS } from "../mcp/tools/index.js";
 
 const tools = [...TOOLS, ...OPTIONAL_TOOLS];
-const usage = "Usage: agent-supervisor <tool> [--args '<json>' | --args-file <path>]";
+const usage = "Usage: agent-supervisor <tool> [--args '<json>' | --args-file <path> | --strict-args '<json>']";
 
 // SIGTERM waits this long past a side turn's kill, so the turn row is written.
 const SETTLE_MARGIN_MS = 2000;
@@ -42,7 +45,7 @@ async function main([name, ...options]) {
 
   let args = {};
   if (options.length > 0) {
-    if (options.length !== 2 || (flag !== "--args" && flag !== "--args-file")) {
+    if (options.length !== 2 || !["--args", "--args-file", "--strict-args"].includes(flag)) {
       return invalidArguments(usage);
     }
     try {
@@ -52,7 +55,11 @@ async function main([name, ...options]) {
       return invalidArguments(error.message);
     }
   }
-  const parsed = inputSchema.safeParse(args);
+  // A new owner must never talk to an older receiver that silently drops
+  // prepared_head or expected_run and executes the legacy, unpinned action.
+  // Older binaries reject the flag itself before calling any handler.
+  const schema = flag === "--strict-args" ? inputSchema.strict() : inputSchema;
+  const parsed = schema.safeParse(args);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return invalidArguments(`${issue.path.join(".") || "arguments"}: ${issue.message}`);
@@ -78,6 +85,8 @@ async function main([name, ...options]) {
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
   try {
+    // WAKE itself can use get_worker to inspect the worker it was signalled about.
+    if (name !== "get_worker") await replayQueueLandings();
     const result = await handler(parsed.data, { signal: controller.signal, oneShot: true });
     process.stdout.write(`${result.content[0].text}\n`);
     return result.isError ? 1 : 0;

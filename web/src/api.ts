@@ -77,6 +77,10 @@ export interface WorkerRow {
 }
 
 export interface SessionDetail extends SessionSummary {
+  check_times?: Record<string, string>;
+  worker_ids?: string[];
+  landed_ids?: string[];
+  testing_ids?: string[];
   offset: number;
   limit: number;
   has_more: boolean;
@@ -129,6 +133,13 @@ export interface VersionCheck {
 }
 
 export interface QueueTask {
+  projection?: boolean;
+  run_count?: number | null;
+  acceptance?: WorkerRow["acceptance"] | "pending";
+  landed_head?: string | null;
+  manual_head?: string | null;
+  resumed?: boolean;
+  finished_at?: string | null;
   id: string;
   status: string;
   phase: string | null;
@@ -142,6 +153,8 @@ export interface QueueTask {
 }
 
 export interface QueueOverview {
+  lead_limit?: number | null;
+  dispatcher?: boolean | null;
   name: string;
   file: string;
   updated_at: string;
@@ -223,8 +236,7 @@ export function useWorker(id: string | null) {
   });
 }
 
-// Wave queues live outside the store as plain JSON the dispatcher rewrites,
-// so they are polled on their own light tick independent of the session pages.
+// A receipt can change even when neither the dispatcher nor the session page does.
 export function useQueues() {
   return useQuery({
     queryKey: ["queues"],

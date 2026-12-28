@@ -1,5 +1,4 @@
 import { newWorkerBranch } from "../domain/worker-branch.js";
-import { failedStart } from "./run-state.js";
 import "./compose.js";
 import { frameWorkerPrompt } from "../domain/prompt.js";
 import { buildRuntimeContract, createPreflightMetadata, readPreflightResult, runtimeContractHash } from "../domain/worker-preflight.js";
@@ -9,14 +8,15 @@ import { buildHandoff } from "../infra/handoff.js";
 import { runToExit } from "../infra/process.js";
 import { resolveWritableRoot } from "../infra/sandbox-roots.js";
 import { getSession, upsertSession } from "../infra/store/sessions.js";
-import { getTask, reserveTaskOwnership, taskRunPath, upsertTask } from "../infra/store/tasks.js";
+import { getTask, overlapAllowed, reserveTaskOwnership, taskRunPath, upsertTask } from "../infra/store/tasks.js";
 import { isGitCheckout, prepareWorkspace } from "../infra/workspace-kind.js";
 import { assertWorkspaceAllowed } from "../runners/contract.js";
 import { DEFAULT_RUNNER, loadRunner } from "../runners/registry.js";
 import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, isArtifactOnlyAcceptance, normalizeAcceptance } from "./acceptance.js";
 import { findOwnershipConflicts, normalizeOwnedPaths, ownershipConflictError } from "./ownership.js";
-import { allowedReasoningEfforts } from "./run-state.js";
+import { allowedReasoningEfforts, failedStart } from "./run-state.js";
 import { startTrackedRun } from "./start-run.js";
+import { wakeLandCleanup } from "./land-cleanup.js";
 import { ensureWorktree, invalidBaseRefError, normalizeWorkspaceSetup, prepareWorktreeWorkspace, requireDependencySetup, withWorktreeCreationLock } from "./worktree-setup.js";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -204,7 +204,7 @@ async function createWorkerWorktree({ workspace, projectRoot, normalizedWorkspac
   }
   if (normalizedWorkspaceSetup) {
     try {
-      await prepareWorktreeWorkspace(normalizedWorkspaceSetup, projectRoot, worktree.path, id);
+      await prepareWorktreeWorkspace(normalizedWorkspaceSetup, projectRoot, worktree.path, id, worktree.registration);
     } catch (error) {
       await discardWorktree(projectRoot, worktree.path, id);
       throw error;
@@ -276,6 +276,7 @@ function buildRecord(input, parts) {
       in_place_authorization: workspace.kind === "in_place_write" ? String(inPlaceAuthorization).trim() : null,
       landable: workspace.landable,
       cleanable: workspace.cleanable,
+      worktree_registration: worktree.registration,
       setup: normalizedWorkspaceSetup,
       branch: worktreePath ? newWorkerBranch(id) : null
     },
@@ -379,7 +380,7 @@ export async function createCodexWorker(rawInput) {
     prompt: frameWorkerPrompt(task, {
       objective: validatedGoal.objective,
       tokenBudget: validatedGoal.tokenBudget
-    }, { acceptance: combinedAcceptance, outputSchema: true, nativeGoal: runner.capabilities.native_goal }),
+    }, { acceptance: combinedAcceptance, nativeGoal: runner.capabilities.native_goal, sharedWorker: overlapAllowed() ? record : undefined }),
     logPath: record.run_log,
     outputSchema: true,
     // --cd tells Codex where the agent works. The shell/tool process must also
@@ -388,6 +389,7 @@ export async function createCodexWorker(rawInput) {
     spawnOptions: { cwd: effectiveCwd }
   };
   try {
+    wakeLandCleanup();
     return (await startTrackedRun(job)).record;
   } catch (error) {
     // The row is reserved as queued, which blocks its paths for every later

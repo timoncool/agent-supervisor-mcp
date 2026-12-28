@@ -2,6 +2,7 @@ import { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useQueues, type QueueOverview, type QueueTask, type SessionDetail } from "../api";
 import { board } from "../i18n/board";
+import { queueFlow, sessionFlow, waitingReason, type Plan } from "../lib/queueFlow";
 import { clock, plain, relative, sessionLabel } from "../lib/format";
 import { tr } from "../lib/i18n";
 import { StatusBar } from "./StatusMark";
@@ -26,91 +27,143 @@ function Stat({ label, value, tone = "" }: { label: string; value: number; tone?
   );
 }
 
-const QUEUE_GRID = "grid-cols-[minmax(150px,1.2fr)_minmax(130px,1fr)_minmax(160px,1.2fr)_minmax(140px,1.5fr)]";
+function PlanSummary({ plan }: { plan: Plan }) {
+  return (
+    <span className="t-footnote flex min-w-0 flex-col gap-1 text-label-2">
+      <span className="flex flex-wrap gap-x-3">
+        <strong className="text-label">{tr(board, "queues.plan")}: {plan.total}</strong>
+        <span>{tr(board, "queues.excluded")}: {plan.excluded}</span>
+        <strong className="text-label">{tr(board, "queues.undispatched")}: {plan.undispatched}</strong>
+        <span>{tr(board, "queues.ready")}: {plan.ready}</span>
+        <span>{tr(board, "queues.deferred")}: {plan.deferred}</span>
+      </span>
+      <span className="flex flex-wrap gap-x-3 border-l border-separator-soft pl-2">
+        <span>{tr(board, "queues.dependencies")}: {plan.reasons.dependencies}</span>
+        <span>{tr(board, "queues.probe")}: {plan.reasons.probe}</span>
+        <span>{tr(board, "queues.brief")}: {plan.reasons.brief}</span>
+        <span>{tr(board, "queues.other")}: {plan.reasons.other}</span>
+      </span>
+      <span className="flex flex-wrap gap-x-3">
+        <span className={plan.running ? "text-orange" : ""}>{tr(board, "queues.inProgress", { n: plan.running })}</span>
+        <span>({tr(board, "queues.coding", { n: plan.coding })} · {tr(board, "session.testing")}: {plan.testing} · {tr(board, "session.reviewing")}: {plan.reviewing})</span>
+        <span className={plan.awaiting ? "text-orange" : ""}>{tr(board, "queues.lead")}: {plan.awaiting}</span>
+        <span className={plan.landed ? "text-green" : ""}>{tr(board, "queues.landed", { n: plan.landed })}</span>
+        <span className={plan.failed ? "text-red" : ""}>{tr(board, "queues.failed", { n: plan.failed })}</span>
+        {plan.manual > 0 && <span>{tr(board, "queues.manual")}: {plan.manual}</span>}
+        {plan.unassigned > 0 && <span>{tr(board, "queues.unassigned")}: {plan.unassigned}</span>}
+        {plan.unknown > 0 && <span>{tr(board, "queues.unknown")}: {plan.unknown}</span>}
+      </span>
+    </span>
+  );
+}
 
-// One task line of a wave queue: id, live phase, runner/model, error. The
-// phase is what the dispatcher last wrote into the queue JSON, so a task in
-// acceptance or review still shows as busy instead of looking idle.
+function taskLabel(task: QueueTask) {
+  switch (task.status) {
+    case "deferred": return tr(board, `queues.${waitingReason(task)}`);
+    case "pending": return tr(board, "queues.ready");
+    case "done": return tr(board, task.worker_id ? "queues.lead" : "queues.unassigned");
+    case "landed": return tr(board, "session.landed");
+    case "excluded": return tr(board, "queues.excluded");
+    case "manual": return tr(board, "queues.manual");
+    case "blocked": return tr(board, "queues.blocked");
+    case "failed": return tr(board, "chat.failed");
+    case "running":
+      if (task.phase === "acceptance") return tr(board, "session.testing");
+      if (task.phase === "coding") return tr(board, "queues.writing");
+      if (task.phase === "rework") return tr(board, "queues.rework");
+      if (task.phase?.startsWith("reviewing")) return tr(board, "session.reviewing") + task.phase.slice("reviewing".length);
+      return tr(board, "session.inProgress");
+    default: return tr(board, "queues.unknown");
+  }
+}
+
 function QueueTaskRow({ task }: { task: QueueTask }) {
-  const phase = task.phase ?? task.status ?? "pending";
   const live = task.status === "running";
-  const tone = task.status === "landed" || task.status === "done"
+  const waiting = task.status === "done" && task.worker_id;
+  const manual = task.status === "manual";
+  const historical = manual || task.status === "landed" || task.status === "excluded";
+  const note = manual && task.manual_head
+    ? tr(board, "queues.manualHead", { sha: task.manual_head.slice(0, 8) })
+    : historical && task.error ? tr(board, "queues.history", { error: task.error }) : task.error;
+  const tone = task.status === "landed"
     ? "text-green"
     : task.status === "failed"
       ? "text-red"
-      : task.status === "blocked"
+      : task.status === "blocked" || waiting
         ? "text-orange"
         : live
           ? "text-orange"
           : "text-label-3";
-  const reviewing = phase.startsWith("reviewing") && task.review_model;
+  const reviewing = live && task.phase?.startsWith("reviewing") && task.review_model;
+  const phase = task.phase !== task.status && !(live && (task.phase?.startsWith("reviewing") ||
+    task.phase === "coding" || task.phase === "rework" || task.phase === "acceptance")) ? task.phase : null;
+  const details = [phase, note, manual && task.manual_head && task.error].filter(Boolean).join("\n");
   return (
-    <li className={`grid ${QUEUE_GRID} min-h-[30px] items-center gap-x-3 py-1`}>
-      <span className="mono t-footnote truncate text-label" title={task.id}>{task.id}</span>
-      <span className="t-footnote inline-flex min-w-0 items-center gap-1.5">
-        {live && <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-orange" />}
-        <span className={`mono truncate ${tone}`}>{phase}</span>
-      </span>
-      <span className="flex min-w-0 items-center gap-1.5">
-        {(task.runner || task.model) && (
-          <span className="mono t-caption shrink-0 rounded-sm bg-fill px-1 py-px text-label-2">
-            {[task.runner, task.model].filter(Boolean).join(" / ")}
+    <li className="t-footnote [overflow-wrap:anywhere]">
+      <details className="group">
+        <summary className="grid min-h-[30px] cursor-pointer list-none grid-cols-2 items-center gap-x-3 py-1 @min-[660px]:grid-cols-[1.2fr_1fr_1.2fr_1.5fr]">
+          <span className="mono text-label"><span aria-hidden className="mr-1 inline-block text-label-3 group-open:rotate-90">›</span>{task.id}</span>
+          <span className={tone}>
+            {live && <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-orange" />}
+            {taskLabel(task)}
           </span>
-        )}
-        {reviewing && (
-          <span className="mono t-caption shrink-0 rounded-sm bg-blue/12 px-1 py-px text-blue">{tr(board, "queues.review", { model: task.review_model! })}</span>
-        )}
-      </span>
-      <span
-        className={`t-caption truncate ${task.error ? (task.status === "blocked" ? "text-orange" : "text-red") : "text-label-3"}`}
-        title={task.error ?? undefined}
-      >
-        {task.error ?? ""}
-      </span>
+          <span className="mono t-caption flex flex-wrap gap-1.5 text-label-2">
+            {(task.runner || task.model) && (
+              <span className="rounded-sm bg-fill px-1 py-px">{[task.runner, task.model].filter(Boolean).join(" / ")}</span>
+            )}
+            {reviewing && (
+              <span className="rounded-sm bg-blue/12 px-1 py-px text-blue">{tr(board, "queues.review", { model: task.review_model! })}</span>
+            )}
+          </span>
+          <span className={`t-caption truncate ${task.status === "failed" || task.status === "blocked" ? tone : "text-label-3"}`}>
+            {phase || note || (waiting ? relative(task.finished_at ?? task.updated_at) : "")}
+          </span>
+        </summary>
+        <div className="pb-2 pl-3 text-label-2">
+          <div className="mono">{task.id}</div>
+          {task.worker_id && <div>{tr(board, "ledger.worker")}: {task.worker_id}</div>}
+          {!!task.depends_on?.length && <div>{tr(board, "ledger.dependsOn")}: {task.depends_on.join(", ")}</div>}
+          {details && <div className="whitespace-pre-wrap">{details}</div>}
+        </div>
+      </details>
     </li>
   );
 }
 
 function QueueSection({ queue }: { queue: QueueOverview }) {
-  const [open, setOpen] = useState(queue.active_count > 0);
-  const c = queue.counts;
-  const running = c.running ?? 0;
-  const landed = (c.landed ?? 0) + (c.done ?? 0);
-  const waiting = c.pending ?? 0;
-  const failed = (c.failed ?? 0) + (c.blocked ?? 0);
+  const { rows, awaiting, plan, atLimit, stopped, noReserve, lastSpare } = queueFlow(queue);
+  const [open, setOpen] = useState(queue.active_count > 0 || awaiting.length > 0);
   return (
     <div className="border-t border-separator-soft first:border-t-0">
-      <button type="button" onClick={() => setOpen(!open)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-fill/60">
-        <span className="t-headline mono">{queue.name}</span>
-        <span className="t-footnote flex flex-wrap items-center gap-x-2 text-label-2">
-          {running > 0 && <span className="text-orange">{tr(board, "queues.inProgress", { n: running })}</span>}
-          {landed > 0 && <span className="text-green">{tr(board, "queues.landed", { n: landed })}</span>}
-          {waiting > 0 && <span>{tr(board, "queues.waiting", { n: waiting })}</span>}
-          {failed > 0 && <span className="text-red">{tr(board, "queues.failed", { n: failed })}</span>}
-        </span>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-left transition-colors duration-150 hover:bg-fill/60">
+        <span className="t-headline mono [overflow-wrap:anywhere]">{queue.name}</span>
         <span className="t-caption ml-auto shrink-0 text-label-3">{open ? tr(board, "queues.collapse") : tr(board, "queues.expand")}</span>
+        <span className="w-full"><PlanSummary plan={plan} /></span>
       </button>
+      {(awaiting.length > 0 || stopped || noReserve || lastSpare) && (
+        <div className="t-footnote flex flex-wrap gap-x-3 gap-y-1 px-4 pb-2 text-label-2">
+          {atLimit && <strong className="text-orange">{tr(board, "queues.limit", { n: awaiting.length, limit: queue.lead_limit! })}</strong>}
+          {awaiting[0] && <span>{tr(board, "queues.oldest", { id: awaiting[0].id, time: relative(awaiting[0].finished_at ?? awaiting[0].updated_at) })}</span>}
+          {stopped && <span className="text-orange">{tr(board, "queues.stopped")}</span>}
+          {noReserve && <span>{tr(board, "queues.empty")}</span>}
+          {lastSpare && <span>{tr(board, "queues.lastSpare")}</span>}
+        </div>
+      )}
       {open && (
-        <ol className="divide-y divide-separator-soft border-t border-separator-soft px-4">
-          {queue.tasks.map((task) => <QueueTaskRow key={task.id} task={task} />)}
+        <ol className="@container divide-y divide-separator-soft border-t border-separator-soft px-4">
+          {rows.map((task) => <QueueTaskRow key={task.id} task={task} />)}
         </ol>
       )}
     </div>
   );
 }
 
-// Queues the wave dispatcher is driving right now (or the freshest finished
-// one): every task's live phase, runner and model in one aligned grid.
-function QueuesPanel() {
-  const { data } = useQueues();
-  const queues = data?.queues ?? [];
+function QueuesPanel({ queues }: { queues: QueueOverview[] }) {
   if (queues.length === 0) return null;
-  const active = queues.filter((queue) => queue.active_count > 0);
-  const shown = active.length > 0 ? active : [queues[0]];
   return (
     <section className="inset mb-4 overflow-hidden">
       <div className="group-header px-4 pt-3 pb-1">{tr(board, "queues.title")}</div>
-      {shown.map((queue) => <QueueSection key={queue.file} queue={queue} />)}
+      {queues.map((queue) => <QueueSection key={queue.file} queue={queue} />)}
     </section>
   );
 }
@@ -119,26 +172,12 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
   const session = pages[0]!;
   const live = session.active_count > 0;
   const c = session.counts;
-  // Wave-queue phases make the header counts live: a worker sitting in
-  // acceptance or review is neither running nor done, and the queue's own
-  // pending/landed rows never pass through this session's worker list.
-  const queues = useQueues().data?.queues ?? [];
-  const activeQueues = queues.filter((queue) => queue.active_count > 0);
-  const queueTasks = activeQueues.flatMap((queue) => queue.tasks);
-  const testing = queueTasks.filter((task) => task.phase === "acceptance").length;
-  const reviewing = queueTasks.filter((task) => (task.phase ?? "").startsWith("reviewing") || task.phase === "rework").length;
-  const pending = queueTasks.filter((task) => task.status === "pending").length;
-  const landedIds = new Set(
-    pages.flatMap((page) => page.workers).filter((worker) => worker.landed_at).map((worker) => worker.id)
-  );
-  for (const task of queueTasks) {
-    if (task.status === "landed" || task.status === "done") landedIds.add(task.worker_id ?? `queue:${task.id}`);
-  }
-  const landed = landedIds.size;
+  const queues = useQueues();
+  const flow = queues.data && sessionFlow(pages, queues.data.queues);
   const name = session.title ?? sessionLabel(session.id, session.unsessioned);
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="@container shrink-0 px-4 pt-7 pb-4 md:px-8">
+    <div className="h-full min-h-0 overflow-y-auto">
+      <header className="@container px-4 pt-7 pb-4 md:px-8">
         <motion.div key={session.id} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.22 }}>
           <HoverCard side="bottom" render={<h2 className={`t-title1 inline-block max-w-full truncate ${session.unsessioned ? "text-label-2" : ""}`}>{name}</h2>}>
             <div className="t-headline">{name}</div>
@@ -152,23 +191,27 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
             {session.title && !session.unsessioned && <span className="mono">{session.id}</span>}
             <span>{tr(board, "session.first", { time: clock(session.first_created_at) })}</span>
             <span>{tr(board, "session.last", { time: relative(session.last_activity_at) })}</span>
+            {flow && <span>{tr(board, "session.historyLanded", { n: flow.landed })}</span>}
             {session.title_derived && session.title && <span className="text-label-3">{tr(board, "session.derived")}</span>}
           </p>
           {session.note && <p className="t-subhead mt-2 max-w-[72ch] text-label">{session.note}</p>}
         </motion.div>
 
-        <div className="mt-4 grid grid-cols-2 items-center gap-x-4 gap-y-1 @min-[360px]:grid-cols-3 @min-[760px]:flex @min-[760px]:flex-wrap @min-[760px]:gap-x-5 @min-[760px]:gap-y-2">
+        <h3 className="group-header mt-4 mb-1">{tr(board, "session.workerScope")}</h3>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <Stat label={tr(board, "session.workers")} value={session.worker_count} />
           <Stat label={tr(board, "session.running")} value={c.running ?? 0} tone={live ? "text-orange" : "text-label-3"} />
           <Stat label={tr(board, "session.completed")} value={c.completed ?? 0} tone="text-green" />
           <Stat label={tr(board, "session.failed")} value={c.failed ?? 0} tone={(c.failed ?? 0) > 0 ? "text-red" : "text-label-3"} />
           <Stat label={tr(board, "session.timedOut")} value={c.timed_out ?? 0} tone={(c.timed_out ?? 0) > 0 ? "text-purple" : "text-label-3"} />
           <Stat label={tr(board, "session.lost")} value={c.lost ?? 0} tone={(c.lost ?? 0) > 0 ? "text-indigo" : "text-label-3"} />
-          <Stat label={tr(board, "session.testing")} value={testing} tone={testing > 0 ? "text-orange" : "text-label-3"} />
-          <Stat label={tr(board, "session.reviewing")} value={reviewing} tone={reviewing > 0 ? "text-blue" : "text-label-3"} />
-          <Stat label={tr(board, "session.landed")} value={landed} tone={landed > 0 ? "text-green" : "text-label-3"} />
-          <Stat label={tr(board, "session.pending")} value={pending} tone={pending > 0 ? "text-label" : "text-label-3"} />
-          <div className="col-span-2 w-full @min-[360px]:col-span-3 @min-[760px]:w-40"><StatusBar counts={session.counts} total={session.worker_count} /></div>
+          <div className="w-full @min-[760px]:w-40"><StatusBar counts={session.counts} total={session.worker_count} /></div>
+        </div>
+        <div className="mt-3 border-t border-separator-soft pt-3">
+          <h3 className="group-header mb-1">{tr(board, "queues.taskScope")}</h3>
+          {queues.isError && <p role="alert" className="t-footnote text-red">{tr(board, "queues.title")} · {tr(board, "loadFailed", { message: queues.error.message })}</p>}
+          {queues.isPending && <p role="status" className="t-footnote text-label-2">{tr(board, "queues.title")} · {tr(board, "loading")}</p>}
+          {flow && <PlanSummary plan={flow.plan} />}
         </div>
 
         <AnimatePresence mode="wait" initial={false}>
@@ -203,8 +246,8 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
         </AnimatePresence>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8 md:px-8">
-        <QueuesPanel />
+      <div className="px-4 pb-8 md:px-8">
+        {flow && <QueuesPanel queues={flow.relevant} />}
         <div className="group-header mb-2">{tr(board, "session.workersList")}</div>
         <WorkerLedger pages={pages} hasMore={hasMore} loadingMore={loadingMore} loadMore={loadMore} selected={selectedWorker} onSelect={onSelectWorker} />
       </div>

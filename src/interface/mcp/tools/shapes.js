@@ -1,5 +1,6 @@
 // The argument groups dispatch and preflight share, and the mapping from the
 // public names onto the operations' own.
+import { workerRoute } from "../../../app/model-policy.js";
 import { z } from "zod";
 
 // The public schema describes each group in one line instead of spelling out
@@ -28,6 +29,7 @@ export function acceptanceCommands(commands) {
 
 // Public dispatch arguments -> the flat names the operations take.
 export function dispatchOptions(args) {
+  args = workerRoute(args);
   const { sandbox = {}, workspace = {}, context = {}, acceptance, limits = {}, session = {}, goal } = args;
   return {
     title: args.title,

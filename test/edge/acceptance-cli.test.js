@@ -4,10 +4,27 @@ import { execFile } from "node:child_process";
 import { chmodSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
+import { workerCliCommands } from "../../src/domain/prompt.js";
+import { evaluateToolUse } from "../../src/runners/codex/tool-guard.js";
 import { join } from "node:path";
 import { dispatchArgs, makeRepo, repoRoot, tempHome, waitFor, waitForRunHostExit, withMcp } from "./helpers.js";
 
 const exec = promisify(execFile);
+
+test("the exact Windows command reaches Node with a real script and cannot append commands", async () => {
+  const cli = workerCliCommands("win32");
+  const policy = { cwd: repoRoot, sandbox: "workspace-write", ownedPaths: [repoRoot], allowedCommands: [cli.acceptance, cli.stage + "*"] };
+  const allowed = command => evaluateToolUse({ tool_name: "Bash", tool_input: { command } }, policy).allow;
+  assert.equal(allowed(cli.acceptance), true);
+  assert.equal(allowed(cli.stage + ' "gate:s3"'), true);
+  assert.equal(allowed(cli.acceptance + "; echo bad"), false);
+  assert.equal(allowed(cli.acceptance + ' "unexpected"'), false);
+  if (process.platform !== "win32") return;
+  const env = { ...process.env, AGENT_SUPERVISOR_TASK_ID: "",
+    AGENT_SUPERVISOR_ACCEPTANCE_CLI: join(repoRoot, "src", "interface", "bin", "acceptance-cli.js") };
+  await assert.rejects(exec("pwsh", ["-NoProfile", "-NonInteractive", "-Command", cli.acceptance], { env }),
+    error => error.code !== 0 && /AGENT_SUPERVISOR_TASK_ID is required/.test(error.stderr));
+});
 
 test("the worker acceptance CLI uses the stored supervisor contract", async () => {
   const home = await tempHome("supervisor-accept-cli-");

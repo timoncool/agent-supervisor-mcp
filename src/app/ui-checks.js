@@ -7,9 +7,9 @@ export function uiGroups(commands) {
     // cache. Only the two complete chains may overlap after git diff.
     const [diff, fmt, test, lint, ...ui] = commands;
     if (!uiGroups([diff, ...ui])) return null;
-    const id = ui[0].match(/\/([A-H]\d{2})\.test\.ts$/)?.[1].toLowerCase();
-    if (!id || fmt !== "cargo fmt --manifest-path src-tauri/Cargo.toml --check" ||
-        test !== "cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --test pixoo_" + id ||
+    const suite = ui[0].match(/tests\/([a-z][a-z0-9_]*)\/([A-H]\d{2})\.test\.ts$/);
+    if (!suite || fmt !== "cargo fmt --manifest-path src-tauri/Cargo.toml --check" ||
+        test !== "cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --test " + suite[1] + "_" + suite[2].toLowerCase() ||
         lint !== "cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings") return null;
     return [[0], [1, 2, 3], [4, 5, 6, 7]];
   }
@@ -17,7 +17,7 @@ export function uiGroups(commands) {
   const [diff, unit, lint, build, suite] = commands;
   const runner = suite.match(/^((?:[A-Za-z]:[\w./-]+\/node\.exe [A-Za-z]:[\w./-]+\/pnpm\.cjs|pnpm)) test$/)?.[1];
   if (!runner || diff !== "git diff --check" || lint !== runner + " check" || build !== runner + " build") return null;
-  if (!unit.startsWith(runner + " ") || !/^exec vitest run tests\/pixoo\/[A-H]\d{2}\.test\.ts$/.test(unit.slice(runner.length + 1))) return null;
+  if (!unit.startsWith(runner + " ") || !/^exec vitest run tests\/[a-z][a-z0-9_]*\/[A-H]\d{2}\.test\.ts$/.test(unit.slice(runner.length + 1))) return null;
   return [[0], [1, 4], [2], [3]];
 }
 

@@ -6,7 +6,7 @@ import { ACTIVE_STATUSES, runIsOver } from "../domain/status.js";
 import { buildHandoff } from "../infra/handoff.js";
 import { appendTaskEvent } from "../infra/store/events.js";
 import { getSession } from "../infra/store/sessions.js";
-import { claimTaskRun, getTask, isGroupAlive, readTasks, releaseTaskRun, upsertTask } from "../infra/store/tasks.js";
+import { claimTaskRun, getTask, isGroupAlive, overlapAllowed, readTasks, releaseTaskRun, upsertTask } from "../infra/store/tasks.js";
 import { unsupported } from "../runners/contract.js";
 import { getRunner, loadRunner } from "../runners/registry.js";
 import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, normalizeAcceptance } from "./acceptance.js";
@@ -55,7 +55,7 @@ async function refreshAcceptance(task, session, acceptance) {
 
 // Moves the worktree onto a newer base before the worker continues. A conflict
 // is thrown back with the details and no worker is started.
-async function rebaseBeforeResume(task, rebaseOnto) {
+async function rebaseBeforeResume(task, rebaseOnto, returnConflict) {
   if (ACTIVE_STATUSES.has(task.status) || processes.has(task.id)) {
     throw coded("worker_active", `task ${task.id} is still ${task.status}; wait for it to settle (or cancel it) before rebasing its worktree`);
   }
@@ -66,7 +66,7 @@ async function rebaseBeforeResume(task, rebaseOnto) {
   } catch {
     throw coded("invalid_rebase_onto", `rebase_onto "${rebaseOnto}" does not resolve to a commit in ${task.project_root}`);
   }
-  const rebase = rebaseWorktree(task, ontoCommit);
+  const rebase = rebaseWorktree(task, ontoCommit, { returnConflict });
   if (rebase.error) throw coded(rebase.error, rebase.reason, rebase);
   if (rebase.noop || rebase.base_commit === task.base_commit) return { task, rebase };
   const moved = { ...task, base_commit: rebase.base_commit, updated_at: new Date().toISOString() };
@@ -88,7 +88,7 @@ async function resumeCwd(task) {
   throw coded("workspace_missing", `the directory task ${task.id} ran in (${task.cwd}) no longer exists; dispatch a new worker instead of resuming`);
 }
 
-async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
+async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance, returnConflict }) {
   const session = claimed.session_id ? await getSession(claimed.session_id) : null;
   if (session?.approval_state === "waiting_user") throw coded("session_waiting_user", "session is waiting for user approval; do not resume");
   let task = await refreshAcceptance(claimed, session, acceptance);
@@ -99,7 +99,13 @@ async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
   }
   await ensureTaskWorktree(task);
   let rebase = null;
-  if (rebaseOnto) ({ task, rebase } = await rebaseBeforeResume(task, rebaseOnto));
+  if (rebaseOnto) ({ task, rebase } = await rebaseBeforeResume(task, rebaseOnto, returnConflict));
+  if (rebase?.conflict_draft) {
+    prompt = "Resolve the conflict markers in your private draft before addressing the review. " +
+      "The first side is the updated base; the second is your prior work. Preserve both requirements. " +
+      "Only edit owned files, do not use Git to resolve, and leave no markers. Files: " +
+      JSON.stringify(rebase.conflict_draft) + "\n" + prompt;
+  }
 
   const cwd = await resumeCwd(task);
   const runner = getRunner(task.worker);
@@ -111,7 +117,7 @@ async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
     prompt: frameWorkerPrompt(prompt, {
       objective: task.goal_objective ?? task.title ?? task.id,
       resume: true
-    }, { acceptance: task.acceptance, outputSchema, nativeGoal: runner.capabilities.native_goal }),
+    }, { acceptance: task.acceptance, outputSchema, nativeGoal: runner.capabilities.native_goal, sharedWorker: overlapAllowed() ? task : undefined }),
     logPath: task.run_log,
     outputSchema,
     spawnOptions: { cwd }
@@ -119,10 +125,16 @@ async function resumeClaimed(claimed, { prompt, rebaseOnto, acceptance }) {
   return rebase ? { ...started.record, rebase } : started.record;
 }
 
-export async function resumeCodexWorker({ taskId, prompt, rebaseOnto = null, acceptance = undefined, context = undefined }) {
+export async function resumeCodexWorker({ taskId, prompt, expectedRun, rebaseOnto = null, acceptance = undefined,
+  context = undefined, returnConflict = false }) {
+  if (returnConflict && (!Number.isSafeInteger(expectedRun) || expectedRun < 1 || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(rebaseOnto) ||
+      acceptance !== undefined)) throw coded("invalid_conflict_return", "conflict return needs an exact run, commit and the original checks");
   if (!prompt || typeof prompt !== "string") throw new Error("prompt is required");
   let task = await getTask(taskId);
   if (!task) throw new Error(`task not found: ${taskId}`);
+  if (expectedRun !== undefined && (task.run_count !== expectedRun || task.landed_at || task.landed_head)) {
+    throw coded("attempt_changed", "expected an undelivered worker at exactly the requested run");
+  }
   const runner = await loadRunner(task.worker);
   if (!runner.capabilities.resume) throw unsupported(runner, "resume", "resuming a worker");
   if (task.guard_policy?.maxTotalMs && Date.now() - Date.parse(task.created_at) >= task.guard_policy.maxTotalMs) {
@@ -135,7 +147,17 @@ export async function resumeCodexWorker({ taskId, prompt, rebaseOnto = null, acc
   const claim = await claimTaskRun(taskId, task.run_count ?? 0);
   if (!claim) throw coded("worker_active", `task ${taskId} is active or already claimed by another dispatcher; wait for it to settle`);
   try {
-    return await resumeClaimed(task, { prompt, rebaseOnto, acceptance });
+    if (expectedRun !== undefined) {
+      // A landing can finish between the first lookup and the claim without
+      // incrementing run_count. Never resume from a stale pre-claim row.
+      const current = await getTask(taskId);
+      if (current?.run_count !== expectedRun || current.landed_at || current.landed_head ||
+          current.base_commit !== task.base_commit || current.thread_id !== task.thread_id) {
+        throw coded("attempt_changed", "attempt changed before resume");
+      }
+      task = context === undefined ? current : { ...current, input_context: { ...current.input_context, context } };
+    }
+    return await resumeClaimed(task, { prompt, rebaseOnto, acceptance, returnConflict });
   } finally {
     await releaseTaskRun(taskId, claim);
   }

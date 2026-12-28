@@ -1,5 +1,5 @@
 import { branchOf } from "../../../domain/worker-branch.js";
-import { ensureTaskWorktree } from "../../../app/restore-worktree.js";
+import { retiredHead } from "../../../app/land-branch.js";
 import { askWorker, endSideSession, latestSideTurn } from "../../../app/side-chat.js";
 import { isGoalNeedingAttention, TERMINAL_STATUSES } from "../../../domain/status.js";
 import { truncateMiddleChars, truncateReport } from "../../../domain/truncate.js";
@@ -122,17 +122,6 @@ export const getWorkerResultOp = {
   }
 };
 
-// Cleanup keeps the branch; the diff is read from a worktree cut from it
-// again. Null when the worktree is there, a refusal when it cannot come back.
-async function restoreRefusal(task) {
-  try {
-    await ensureTaskWorktree(task);
-    return null;
-  } catch (error) {
-    return textResult({ error: error.code ?? "worktree_restore_failed", task_id: task.id, reason: error.message.split("\n")[0] });
-  }
-}
-
 export const getWorkerDiffOp = {
   input: z.object({
       task_id: z.string().min(1),
@@ -149,10 +138,12 @@ export const getWorkerDiffOp = {
     if (!task.worktree_path) {
       return textResult({ error: "no_worktree", task_id, external_outputs: externalOutputView(task, maxChars), reason: "this worker ran in place (its cwd is not a git repository or the worktree could not be created), so there is no isolated diff to read; call get_worker with include result and include_files: true for the files it touched" });
     }
-    const refusal = await restoreRefusal(task);
-    if (refusal) return refusal;
-    if (!file && maxChars !== undefined) {
-      const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), { maxChars, paths: paths ?? [], ignorePaths: workspaceSetupIgnorePaths(task) });
+    const full = !file && maxChars !== undefined;
+    const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), {
+      checkpoint: retiredHead(task),
+      maxChars: full ? maxChars : 10_000_000, paths, ignorePaths: workspaceSetupIgnorePaths(task), projectRoot: task.project_root
+    });
+    if (full) {
       return textResult({
         task_id,
         title: task.title,
@@ -163,8 +154,6 @@ export const getWorkerDiffOp = {
         external_outputs: externalOutputView(task, maxChars)
       });
     }
-    const diffOptions = { maxChars: 10_000_000, paths: paths ?? [], ignorePaths: workspaceSetupIgnorePaths(task) };
-    const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), diffOptions);
     if (diff.error) return textResult({ ...diff, task_id });
     const files = diff.files.map((entry) => {
       const parsed = splitPatchHunks(entry);

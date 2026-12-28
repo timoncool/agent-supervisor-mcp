@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 // Runtime state root, one stable directory wherever npm put the package.
 // Override with SUPERVISOR_HOME.
@@ -31,6 +31,10 @@ export const runsDir = join(dataDir, "runs");
 export const artifactsDir = join(dataDir, "artifacts");
 export const stagesDir = join(dataDir, "stages");
 // Override with SUPERVISOR_WORKTREES_DIR: the workers' copies can live on a disk with room while the state stays put.
-// Every process that creates, accepts or cleans a worker must see the same value.
-export const worktreesDir = resolve(process.env.SUPERVISOR_WORKTREES_DIR?.trim() || join(supervisorRoot, "worktrees"));
+export const defaultWorktreesDir = join(supervisorRoot, "worktrees");
+export const worktreesDir = resolve(process.env.SUPERVISOR_WORKTREES_DIR?.trim() || defaultWorktreesDir);
+export const managedWorktreeRoots = new Set([defaultWorktreesDir, worktreesDir]);
+for (const root of process.env.SUPERVISOR_MANAGED_WORKTREES_DIRS?.split(delimiter) ?? []) {
+  if (isAbsolute(root.trim())) managedWorktreeRoots.add(resolve(root.trim()));
+}
 export const scratchDir = join(supervisorRoot, "scratch");

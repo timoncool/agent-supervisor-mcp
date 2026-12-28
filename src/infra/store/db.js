@@ -93,14 +93,17 @@ function initializeSchema(dbInstance) {
       if (columns.length === 0) dbInstance.exec(TASKS_DDL);
       else migrateTasksTable(dbInstance, columns);
       dbInstance.exec(TASK_EVENTS_DDL);
+      const eventColumns = tableColumns(dbInstance, "task_events");
       for (const [name, definition] of [
         ["run_id", "TEXT"],
         ["actor", "TEXT NOT NULL DEFAULT 'legacy'"],
         ["payload_sha256", "TEXT"]
       ]) {
-        if (!tableColumns(dbInstance, "task_events").some((column) => column.name === name)) dbInstance.exec(`ALTER TABLE task_events ADD COLUMN ${name} ${definition}`);
+        if (!eventColumns.some((column) => column.name === name)) dbInstance.exec(`ALTER TABLE task_events ADD COLUMN ${name} ${definition}`);
       }
-      dbInstance.exec("UPDATE task_events SET actor = 'legacy' WHERE actor IS NULL");
+      if (eventColumns.some(column => column.name === "actor" && !column.notnull)) {
+        dbInstance.exec("UPDATE task_events SET actor = 'legacy' WHERE actor IS NULL");
+      }
       dbInstance.exec(TASK_EVENTS_INDEX_DDL);
       dbInstance.exec(TASKS_SESSION_INDEX_DDL);
       for (const [name, definition] of TASK_EXTRA_COLUMNS) {

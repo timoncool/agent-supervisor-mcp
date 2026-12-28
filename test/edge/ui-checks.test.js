@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { uiGroups, runUiGroups } from "../../src/app/ui-checks.js";
-const commands = ["git diff --check", "pnpm exec vitest run tests/pixoo/A03.test.ts","pnpm check","pnpm build","pnpm test"];
+const commands = ["git diff --check", "pnpm exec vitest run tests/demo/A03.test.ts","pnpm check","pnpm build","pnpm test"];
 const mixed = [commands[0],
   "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
-  "cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --test pixoo_a03",
+  "cargo test --offline --locked --manifest-path src-tauri/Cargo.toml --test demo_a03",
   "cargo clippy --offline --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
   ...commands.slice(1)];
 test("mixed tasks only overlap two known, matching suites",async()=>{
@@ -14,6 +14,9 @@ test("mixed tasks only overlap two known, matching suites",async()=>{
     assert.equal(uiGroups(mixed.with(i,{command:cmd})),null);
   }
   assert.equal(uiGroups(mixed.with(2,mixed[2].replace("a03","b02"))),null);
+  assert.equal(uiGroups(mixed.with(2,mixed[2].replace("demo_","other_"))),null);
+  assert.equal(uiGroups(commands.with(1,commands[1].replace("demo","../other"))),null);
+  assert.deepEqual(uiGroups(mixed.map(c=>c.replace("demo","other_2"))),[[0],[1,2,3],[4,5,6,7]]);
   const started=[];
   const report=await runUiGroups(mixed,uiGroups(mixed),{},async ([command])=>{
     started.push(mixed.indexOf(command));

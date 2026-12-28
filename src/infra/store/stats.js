@@ -3,8 +3,9 @@
 // already keeps; nothing is stored twice.
 import { openDb } from "./db.js";
 
-// Codex credits per 1M tokens (input, cached input, output); OpenAI rate card.
+// Estimated credits per 1M tokens (input, cached input, output). Not plan limits or billing.
 const CREDIT_RATES = {
+  "gpt-6.3-astra": [200, 10, 1000],
   "gpt-6.2-astra": [200, 10, 1000],
   "gpt-6.2-sol": [50, 2.5, 250],
   "gpt-6.1-sol": [50, 2.5, 250],
@@ -39,7 +40,7 @@ function costOf(model, usage) {
 function emptyDay(date) {
   return {
     date, dispatched: 0, accepted: 0, acceptance_failed: 0, landed: 0, failed: 0,
-    probes: 0, reworks: 0, fable: 0, manual_fixes: 0, review_ok: 0, lead_notes: 0,
+    probes: 0, reworks: 0, fable: 0, manual_fixes: 0, manual_landings: 0, review_ok: 0, lead_notes: 0,
     input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, credits: 0, usd: 0
   };
 }
@@ -65,6 +66,7 @@ function countEvents(db, since, at, modelRow) {
       else if (failed) bucket.acceptance_failed += 1;
     } else if (event.event_type === "supervisor.landed") {
       bucket.landed += 1;
+      if (payload.source === "manual_integration") bucket.manual_landings += 1;
     } else if (event.event_type === "turn.completed") {
       const usage = payload.usage ?? {};
       const model = event.model ?? "default";

@@ -54,15 +54,28 @@ test("the cleanup CLI removes landed worktrees, keeps unsaved edits through the 
   assert.throws(() => runCleanup(home, ["--apply", "--task", workers.landed.id]), /--apply requires --plan/);
   const applied = runCleanup(home, ["--apply", "--plan", preview.plan_id, "--item", landed.id, "--item", edited.id]);
   assert.equal(applied.applied.length, 1, JSON.stringify(applied));
+  assert.equal(applied.applied[0].task_id, workers.landed.id);
+  assert.equal(applied.applied[0].item_id, landed.id);
   assert(!existsSync(workers.landed.worktree_path));
   assert(existsSync(workers.edited.worktree_path), "a review item is never removed");
   assert.notEqual(git(dir, ["branch", "--list", `worker/${workers.landed.id}`]), "", "branch is retained");
   assert(existsSync(logPath), "JSONL is retained");
   const db = openStore(home);
   assert.equal(db.prepare("SELECT count(*) AS count FROM tasks WHERE id = ?").get(workers.landed.id).count, 1, "task row is retained");
-  assert.ok(db.prepare("SELECT count(*) AS count FROM task_events WHERE task_id = ?").get(workers.landed.id).count > 0, "events are retained");
-  assert.equal(db.prepare("SELECT delivery_state FROM work_items WHERE task_id = ?").get(workers.landed.id).delivery_state, "cleanup_removed");
+  assert.equal(db.prepare("SELECT delivery_state FROM work_items WHERE task_id = ?").get(workers.landed.id).delivery_state, "landed");
+  const events = db.prepare(`
+    SELECT e.event_type, e.payload FROM task_events e
+    JOIN runs r ON r.id = e.run_id AND r.task_id = e.task_id
+    JOIN tasks t ON t.id = r.task_id AND t.run_count = r.attempt
+    WHERE e.task_id = ? AND e.event_type IN ('supervisor.landed', 'supervisor.cleanup_removed')
+    ORDER BY e.seq
+  `).all(workers.landed.id);
   db.close();
+  assert.deepEqual(events.map(event => event.event_type), ["supervisor.landed", "supervisor.cleanup_removed"]);
+  const receipt = JSON.parse(events[1].payload);
+  assert.equal(receipt.plan_id, preview.plan_id);
+  assert.equal(receipt.item_id, landed.id);
+  assert.equal(receipt.removed_at, applied.applied[0].removed_at);
 
   // Once the hold period is over the edits are committed to the branch, then the worktree goes.
   const later = runCleanupWith(home, { AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS: "0" }, ["--dry-run"]);

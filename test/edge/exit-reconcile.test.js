@@ -2,6 +2,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { tempHome, withMcp, openStore, listWorkers } from "./helpers.js";
+import { isPidAlive } from "../../src/infra/store/tasks.js";
+import { isSettled } from "../../src/app/settled.js";
+
+test("a sandboxed poll cannot declare another token's active acceptance interrupted", (t) => {
+  const task = { status: "completed", exit_code: 0, acceptance_results: { status: "running", supervisor_pid: 12956 } };
+  let code = "EPERM";
+  t.mock.method(process, "kill", (pid, signal) => {
+    assert.equal(pid, 12956);
+    assert.equal(signal, 0);
+    throw Object.assign(new Error(code), { code });
+  });
+  for (code of ["EPERM", "EACCES", "ESRCH"]) {
+    assert.equal(isPidAlive(12956), code !== "ESRCH");
+    assert.equal(isSettled(task), code === "ESRCH");
+  }
+});
 
 test("an interrupted acceptance with no recorded process exit becomes resumable lost work", async () => {
   const home = await tempHome("supervisor-exit-reconcile-");

@@ -1,9 +1,11 @@
+import { claimIdleLocked, releaseLocked } from "./idle-claim.js";
 import { ACTIVE_STATUSES, TERMINAL_STATUSES } from "../../domain/status.js";
 import { readPreflightResult } from "../../domain/worker-preflight.js";
 import { runsDir } from "../paths.js";
 import { canonicalRemoteForRoot, decodeJson, encodeJson, ensureControlRecords, ensureFilesystem, openDb, runWithRetry } from "./db.js";
 import { readNativeGoal } from "./runner-readers.js";
 import { TASK_COLUMNS } from "./schema.js";
+import { checkSessionReturns } from "./session-limits.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -42,8 +44,10 @@ export function isPidAlive(pid) {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // A sandboxed observer can be denied access to a live host. Do not
+    // interrupt its acceptance or free its claims on a permissions error.
+    return error.code === "EPERM" || error.code === "EACCES";
   }
 }
 
@@ -73,13 +77,18 @@ export async function readTaskSummaries() {
     SELECT id, title, status, phase, session_id, thread_id, goal_objective, goal_status, model,
            sandbox, project_root, cwd, worktree_path, workspace_kind, workspace_metadata, base_commit,
            owned_paths, depends_on, followup_of, resumed_from, run_count, current_action,
-           last_message, changed_files, landed_at, error, exit_code, pid, created_at, started_at,
+           last_message, changed_files, landed_at, landed_head, error, exit_code, pid, created_at, started_at,
            updated_at, completed_at, worker,
+           json_extract(acceptance_results, '$.finished_at') AS check_finished,
            json_array_length(commands) AS command_count,
-           json_object('status', json_extract(acceptance_results, '$.status')) AS acceptance_results
+           CASE WHEN json_extract(acceptance_results, '$.run') IS NULL
+             THEN json_object('status', json_extract(acceptance_results, '$.status'))
+             ELSE json_object('status', json_extract(acceptance_results, '$.status'),
+                              'run', json_extract(acceptance_results, '$.run'))
+           END AS acceptance_results
     FROM tasks ORDER BY created_at ASC
   `).all();
-  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), summary_snapshot: true }));
+  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), check_finished: row.check_finished, summary_snapshot: true }));
 }
 
 export async function readActiveTasks() {
@@ -107,6 +116,30 @@ export function neverStarted(task, now = Date.now()) {
 export async function writeTask(task) {
   await ensureFilesystem();
   return runWithRetry(openDb(), () => writeTaskNow(task));
+}
+
+// A liveness scan and event read finish outside the write transaction.
+// Do not let their stale snapshot undo a new host, a cancel, or a verdict.
+export function reconcileIfCurrent(expected, next) {
+  const db = openDb();
+  return runWithRetry(db, () => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db.prepare("SELECT * FROM tasks WHERE id=?").get(expected.id);
+      const live = rowToTask(row, { hydrateGoal: false });
+      const matches = live && expected.id === next.id && next.run_count === expected.run_count &&
+        ["session_id", "run_count", "run_host_pid", "pid", "started_at", "updated_at", "completed_at",
+          "worktree_path", "base_commit", "status", "phase", "exit_code", "cancel_requested_at",
+          "attention_reason", "landed_head", "landed_at"].every(k => live[k] === expected[k]) &&
+        JSON.stringify(live.acceptance_results) === JSON.stringify(expected.acceptance_results);
+      if (matches) writeTaskNow(next);
+      db.exec("COMMIT");
+      return !!matches;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  });
 }
 
 function writeTaskNow(task, { refreshRepo = false, canonicalRemote = undefined } = {}) {
@@ -195,27 +228,15 @@ export async function upsertTask(task) {
   return task;
 }
 
-export async function getTask(taskId) {
+export async function getTask(taskId, { hydrateGoal = true } = {}) {
   await ensureFilesystem();
   const row = openDb().prepare("SELECT * FROM tasks WHERE id = ?").get(taskId);
-  return rowToTask(row);
+  return rowToTask(row, { hydrateGoal });
 }
 
 // Compare and claim under one write lock before rebase or spawning. A claim
 // whose dispatcher died can be replaced; a different run cannot be resumed
 // using an earlier snapshot, even when both dispatchers read it together.
-// Count persisted attempts, not the current review controller's local round.
-// The initial dispatch is not a return. Base changes cannot reset the count.
-export function checkPixooReturns(row) {
-  if (row.session_id !== "pixoo-studio-20261213") return;
-  const returns = Math.max(0, row.run_count - 1);
-  if (returns >= 10) {
-    throw Object.assign(new Error("Pixoo: 10 returns exhausted; Main must take over"), {
-      code: "pixoo_returns_exhausted", returns,
-    });
-  }
-}
-
 export async function claimTaskRun(taskId, expectedRun) {
   await ensureFilesystem();
   const connection = openDb();
@@ -230,7 +251,7 @@ export async function claimTaskRun(taskId, expectedRun) {
         || (claim && isPidAlive(claim.owner_pid));
       let token = null;
       if (!busy) {
-        checkPixooReturns(row);
+        checkSessionReturns(row);
         checkOwnership(taskId,decodeJson(row.owned_paths,[]));
         token = randomUUID();
         connection.prepare("INSERT INTO run_claims VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET token=excluded.token,owner_pid=excluded.owner_pid")
@@ -245,24 +266,13 @@ export async function claimTaskRun(taskId, expectedRun) {
 // The same lock a dispatcher takes before it runs a task, for work that needs
 // the task to stay idle without running it (removing its worktree). Null when
 // the task is running, settling, or held by a live dispatcher.
-export async function claimIdleTask(taskId) {
+export async function claimIdleTask(taskId, expected) {
   await ensureFilesystem();
   const connection = openDb();
   return runWithRetry(connection, () => {
     connection.exec("BEGIN IMMEDIATE");
     try {
-      const row = connection.prepare("SELECT * FROM tasks WHERE id=?").get(taskId);
-      const claim = connection.prepare("SELECT * FROM run_claims WHERE task_id=?").get(taskId);
-      const busy = !row || ACTIVE_STATUSES.has(row.status)
-        || (["completed", "failed"].includes(row.status) && row.exit_code == null)
-        || decodeJson(row.acceptance_results, null)?.status === "running"
-        || (claim && isPidAlive(claim.owner_pid));
-      let token = null;
-      if (!busy) {
-        token = randomUUID();
-        connection.prepare("INSERT INTO run_claims VALUES (?,?,?) ON CONFLICT(task_id) DO UPDATE SET token=excluded.token,owner_pid=excluded.owner_pid")
-          .run(taskId, token, process.pid);
-      }
+      const token = claimIdleLocked(connection, taskId, expected);
       connection.exec("COMMIT");
       return token;
     } catch (error) {
@@ -273,7 +283,7 @@ export async function claimIdleTask(taskId) {
 }
 
 export async function releaseTaskRun(taskId, token) {
-  openDb().prepare("DELETE FROM run_claims WHERE task_id=? AND token=?").run(taskId, token);
+  releaseLocked(openDb(), taskId, token);
 }
 
 export async function readObserverCursor(observerId) {

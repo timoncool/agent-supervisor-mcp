@@ -203,25 +203,31 @@ function attachPatches(files, counts, worktreePath, base, maxChars) {
   return truncatedFiles;
 }
 
-export function readWorktreeDiff(worktreePath, { baseCommit = null, branch = null } = {}, { maxChars = 60000, paths = [], ignorePaths = [] } = {}) {
-  if (!worktreePath || !existsSync(worktreePath)) return { error: "no_worktree", files: [] };
-  const base = resolveWorktreeBase(worktreePath, { baseCommit, branch });
+export function readWorktreeDiff(worktreePath, { baseCommit = null, branch = null } = {}, options = {}) {
+  const { maxChars = 60000, paths = [], ignorePaths = [], projectRoot = null } = options;
+  const fromBranch = !worktreePath || !existsSync(worktreePath);
+  if (fromBranch && (!projectRoot || !branch)) return { error: "no_worktree", files: [] };
+  const cwd = fromBranch ? projectRoot : worktreePath;
+  const base = resolveWorktreeBase(cwd, { baseCommit, branch });
   if (!base) return { error: "no_base_commit", files: [] };
   let head = null;
   try {
-    head = git(worktreePath, ["rev-parse", "HEAD"]).trim();
+    const ref = options.checkpoint ?? "refs/heads/" + branch;
+    head = git(cwd, ["rev-parse", "--verify", fromBranch ? ref + "^{commit}" : "HEAD"]).trim();
   } catch {
+    if (fromBranch) return { error: "worktree_unrecoverable", branch, files: [] };
     // a worktree without a resolvable HEAD still has a working tree to diff
   }
   const scope = Array.isArray(paths) && paths.length > 0 ? ["--", ...paths] : [];
   const ignored = ignorePaths.map(normalizedPath);
   const isIgnored = (path) => ignored.some((entry) => underPath(path, entry));
 
-  const files = trackedChanges(worktreePath, base, scope, isIgnored);
+  const range = fromBranch ? `${base}..${head}` : base;
+  const files = trackedChanges(cwd, range, scope, isIgnored);
   if (!files) return { error: "diff_failed", base_commit: base, head, files: [] };
-  const counts = diffCounts(worktreePath, base, scope, isIgnored);
-  appendUntracked(files, worktreePath, scope, isIgnored);
-  const truncatedFiles = attachPatches(files, counts, worktreePath, base, maxChars);
+  const counts = diffCounts(cwd, range, scope, isIgnored);
+  if (!fromBranch) appendUntracked(files, cwd, scope, isIgnored);
+  const truncatedFiles = attachPatches(files, counts, cwd, range, maxChars);
   return { base_commit: base, head, files, total_files: files.length, truncated_files: truncatedFiles };
 }
 

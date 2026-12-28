@@ -5,6 +5,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { dispatchArgs, git, makeRepo, tempHome, waitFor, waitForRunHostExit, withMcp } from "./helpers.js";
 
@@ -126,6 +127,8 @@ test("a machine where git has no identity still lands, with a stand-in committer
 
 test("commit_message commits a workspace-write worker's edits as one commit on its branch and lands it", async () => {
   const before = git(repo, ["rev-parse", "HEAD"]);
+  await waitForRunHostExit(home, idle.id);
+  const branch = `refs/heads/worker/${idle.id}`;
   await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
     const result = await call("land_worker", { task_id: idle.id, commit_message: "step 4: add left.txt" });
     assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 300));
@@ -133,11 +136,14 @@ test("commit_message commits a workspace-write worker's edits as one commit on i
     assert.equal(result.landed[0].subject, "step 4: add left.txt");
     assert.equal(result.landed[0].original, result.committed_for_worker);
     assert.deepEqual(result.uncommitted, []);
+    assert.equal(existsSync(idle.worktree_path), false, JSON.stringify(result));
+    assert.equal(git(repo, ["rev-parse", branch]), result.committed_for_worker);
   });
   assert.equal(git(repo, ["rev-list", "--count", `${before}..HEAD`]), "1");
   assert.equal(git(repo, ["show", "HEAD:left.txt"]), "left behind");
-  assert.equal(git(idle.worktree_path, ["status", "--porcelain"]), "", "the worker's worktree is clean afterwards");
-  assert.equal(git(idle.worktree_path, ["log", "-1", "--format=%s"]), "step 4: add left.txt", "the commit sits on the worker's branch");
+  assert.equal(git(repo, ["log", "-1", "--format=%s", branch]), "step 4: add left.txt", "the commit sits on the worker's branch");
+  assert.equal(git(repo, ["rev-parse", `${branch}:left.txt`]), git(repo, ["rev-parse", "HEAD:left.txt"]));
+  assert.equal(existsSync(idle.worktree_path), false);
 });
 
 test("stale acceptance blocks landing until rerun on the current base or explicitly ignored", async () => {

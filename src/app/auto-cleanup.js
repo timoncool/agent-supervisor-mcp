@@ -27,9 +27,11 @@ function intervalMs() {
 const finishedAt = (task) => Date.parse(task.completed_at ?? task.updated_at ?? "") || 0;
 
 async function sweepWorktree(task, tasks, now) {
-  const assessed = await assessWorktree(task, tasks, now);
+  // Expiring drafts is not permission to discard work on a delivered branch.
+  const policy = { landOnly: Boolean(task.landed_at || task.landed_head || task.landed_branch) };
+  const assessed = await assessWorktree(task, tasks, now, policy);
   if (assessed.verdict !== "safe") return null;
-  const checkpoint = await removeSafeWorktree(task, assessed.fingerprint);
+  const checkpoint = await removeSafeWorktree(task, assessed.fingerprint, policy);
   // The worktree is gone whether or not the audit row can be written.
   await recordRemoval(task, { actor: "auto_cleanup", checkpoint, reasons: assessed.reasons })
     .catch((error) => process.stderr.write(`[agent-supervisor] removed ${task.id} but could not record it: ${error.message}\n`));

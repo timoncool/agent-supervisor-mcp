@@ -4,9 +4,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { dispatchArgs, git, makeRepo, tempHome, waitFor, withMcp, openStore } from "./helpers.js";
+import { dispatchArgs, git, makeRepo, tempHome, waitFor, waitForRunHostExit, withMcp, openStore } from "./helpers.js";
 
 async function advanceMain(dir, name = "later.txt", content = "later\n") {
   await writeFile(join(dir, name), content);
@@ -271,13 +272,21 @@ test("rebase after landing skips integrated patches that main has since edited",
   await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
     const created = await call("create_worker", dispatchArgs("landed then extended", dir, { owned_paths: ["first.txt", "new.txt"] }));
     await waitFor(call, created.id, settled);
+    await waitForRunHostExit(home, created.id);
     await writeFile(join(created.worktree_path, "first.txt"), "worker result\n");
     git(created.worktree_path, ["commit", "-q", "-am", "worker result"]);
     const integrated = git(created.worktree_path, ["rev-parse", "HEAD"]);
     const landed = await call("land_worker", { task_id: created.id });
     assert.equal(landed.landed.length, 1);
+    assert.equal(landed.landed[0].original, integrated);
+    assert.equal(landed.head, git(dir, ["rev-parse", "HEAD"]));
+    assert.equal(existsSync(created.worktree_path), false, JSON.stringify(landed));
+    const branch = `worker/${created.id}`;
+    assert.equal(git(dir, ["rev-parse", `refs/heads/${branch}`]), integrated);
     await advanceMain(dir, "first.txt", "main extended the landed result\n");
     const onto = git(dir, ["rev-parse", "HEAD"]);
+    git(dir, ["worktree", "add", created.worktree_path, branch]);
+    assert.equal(git(created.worktree_path, ["rev-parse", "HEAD"]), integrated);
     await writeFile(join(created.worktree_path, "new.txt"), "worker addition\n");
     git(created.worktree_path, ["add", "new.txt"]);
     git(created.worktree_path, ["commit", "-q", "-m", "worker addition"]);
@@ -287,7 +296,9 @@ test("rebase after landing skips integrated patches that main has since edited",
     assert.equal(outcome.replayed, 1);
     assert.deepEqual(outcome.already_landed, [integrated]);
     assert.equal(await text(join(created.worktree_path, "first.txt")), "main extended the landed result\n");
+    assert.equal(git(created.worktree_path, ["show", "HEAD:new.txt"]), "worker addition");
     assert.equal(await text(join(created.worktree_path, "draft.txt")), "preserve draft\n");
+    assert.equal(porcelain(created.worktree_path), "?? draft.txt");
     assert.equal(git(created.worktree_path, ["rev-list", "--count", `${onto}..HEAD`]), "1");
   });
 });

@@ -27,12 +27,16 @@ export function dependencyIds(task) {
 
 export function verifiedChecks(worker, brief) {
   const a = worker.acceptance;
-  const commands = brief.acceptance?.commands;
+  const input = brief.acceptance?.commands;
+  const commands = typeof input === "string" ? [input] : input;
   return worker.status === "completed" && a?.configured === true && a.status === "passed" &&
-    a.passed === true && a.run === worker.run_count && !a.stale && Array.isArray(commands) && commands.length > 0 &&
+    a.passed === true && Number.isInteger(a.run) && a.run > 0 && a.run === worker.run_count && !a.stale && Array.isArray(commands) && commands.length > 0 &&
     Array.isArray(a.checks) && a.checks.length === commands.length &&
-    a.checks.every((c, i) => c.command === commands[i] && c.exit_code === 0 &&
-      !c.timed_out && !c.error && c.passed !== false);
+    a.checks.every((c, i) => {
+      const command = typeof commands[i] === "string" ? commands[i] : commands[i]?.command;
+      return Boolean(command) && c?.command === command && c.exit_code === 0 &&
+        !c.timed_out && !c.cancelled && !c.empty_test_run && !c.error && c.passed !== false;
+    });
 }
 
 export function queueConflict(a, b) {
@@ -43,19 +47,85 @@ export function queueConflict(a, b) {
     writerVsReader(a, b) || writerVsReader(b, a);
 }
 
-export function selectReadyQueueTasks(tasks, activeTasks, providerLimits = {}) {
+// Index one scheduling pass, not the queue on disk. Store prefixes separately
+// from exact paths: two different files below src/ do not lock each other.
+function prefixIndex() {
+  const exact = new Set();
+  const parents = new Set();
+  function* ancestors(path) {
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) yield path.slice(0, i);
+  }
+  return {
+    add(path) {
+      if (exact.has(path)) return;
+      exact.add(path);
+      for (const parent of ancestors(path)) parents.add(parent);
+    },
+    overlaps(path) {
+      if (exact.has(path) || parents.has(path)) return true;
+      for (const parent of ancestors(path)) if (exact.has(parent)) return true;
+      return false;
+    },
+  };
+}
+
+export function reservationIndex(initial = []) {
+  const lanes = new Set();
+  const roots = new Map();
+  function visit(task, insert) {
+    if (task.lane) {
+      if (insert) lanes.add(task.lane);
+      else if (lanes.has(task.lane)) return true;
+    }
+    const root = normalizeQueuePath(task.cwd);
+    if (!roots.has(root)) {
+      if (!insert) return false;
+      roots.set(root, { writers: prefixIndex(), readers: prefixIndex() });
+    }
+    const { writers, readers } = roots.get(root);
+    const writes = Array.isArray(task.owned_paths) && task.owned_paths.length ? task.owned_paths : ["."];
+    for (const item of writes) {
+      const path = normalizeOwnedQueuePath(task.cwd, item);
+      if (insert) writers.add(path);
+      else if (writers.overlaps(path) || readers.overlaps(path)) return true;
+    }
+    if (Array.isArray(task.read_paths)) {
+      for (const item of task.read_paths) {
+        const path = normalizeOwnedQueuePath(task.cwd, item);
+        if (insert) readers.add(path);
+        else if (writers.overlaps(path)) return true;
+      }
+    }
+    return false;
+  }
+  for (const row of initial) visit(row, true);
+  return { add: task => visit(task, true), conflicts: task => visit(task, false), hasLane: lane => lanes.has(lane) };
+}
+
+export function selectReadyQueueTasks(tasks, activeTasks, providerLimits = {}, poolOf = task => task.runner || "codex", index = reservationIndex) {
   const byId = new Map(tasks.map((task) => [task.id, task]));
-  const busy = [...activeTasks];
+  if (byId.size !== tasks.length) throw Error("duplicate_task");
+  const busy = index(activeTasks);
+  const usage = new Map();
+  for (const task of activeTasks) {
+    const pool = poolOf(task);
+    usage.set(pool, (usage.get(pool) ?? 0) + 1);
+  }
   const ready = [];
   for (const task of tasks) {
     if (task.status !== "pending") continue;
-    if (!dependencyIds(task).every((id) => ["landed", "done"].includes(byId.get(id)?.status))) continue;
-    const runner = task.runner || "codex";
+    if (!dependencyIds(task).every((id) => {
+      const parent = byId.get(id);
+      return parent?.status === "landed" || (parent?.status === "done" &&
+        !parent.owned_paths?.length && !parent.worker_id && !parent.result?.workerId);
+    })) continue;
+    const runner = poolOf(task);
     const limit = providerLimits[runner] ?? 1;
-    if (busy.filter((active) => (active.runner || "codex") === runner).length >= limit) continue;
-    if (busy.some((active) => queueConflict(active, task))) continue;
+    if ((usage.get(runner) ?? 0) >= limit) continue;
+    if (busy.conflicts(task)) continue;
     ready.push(task);
-    busy.push(task);
+    usage.set(runner, (usage.get(runner) ?? 0) + 1);
+    busy.add(task);
   }
   return ready;
 }

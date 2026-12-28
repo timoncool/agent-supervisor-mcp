@@ -49,13 +49,22 @@ export function buildGoalPreamble({ objective, tokenBudget = null, resume = fals
 
 export const REPORT_SECTIONS = ["Result", "Verification", "Not done / risks"];
 
+// An unqualified $NAME in PowerShell can silently run node with no script.
+export function workerCliCommands(platform = process.platform) {
+  const prefix = platform === "win32" ? "$env:" : "$";
+  return {
+    acceptance: `node "${prefix}AGENT_SUPERVISOR_ACCEPTANCE_CLI"`,
+    stage: `node "${prefix}AGENT_SUPERVISOR_STAGE_CLI"`
+  };
+}
+
 // The first thing a worker reads, and the only place the run's write boundary
 // is stated. A worker is not always an editor: a read-only one can only read,
 // and one with no owned_paths lands nothing, so both are told what their shell
 // may do instead of being told to use apply_patch they cannot use.
 export function buildGuardPreamble({ sandbox, ownedPaths = [], allowedCommands = [], forbid = [], networkAccess = false, workspaceKind = null } = {}) {
   const forbidden = JSON.stringify(forbid);
-  const stage = 'For a long gate, checkpoint phases with node "$AGENT_SUPERVISOR_STAGE_CLI" "gate:s3" --detail "current check"; stage text is visible to status/overview/wait and must not contain secrets.';
+  const stage = `For a long gate, checkpoint phases with ${workerCliCommands().stage} "gate:s3" --detail "current check"; stage text is visible to status/overview/wait and must not contain secrets.`;
   if (sandbox === "read-only") {
     return [
       "Runtime supervisor guard: this is a read-only task.",
@@ -93,10 +102,43 @@ export function buildGuardPreamble({ sandbox, ownedPaths = [], allowedCommands =
 // anyway) and would stop it from running them before it reports, which is
 // the cheapest fix loop there is. The supervisor runs them again after the
 // worker exits regardless of what the worker says.
-export function buildAcceptanceBlock(acceptance, { resume = false } = {}) {
+// In overlap mode a target declared outside the worktree can already be
+// locked by a sibling. Never make a coding lease queue behind that same
+// host gate twice. This only changes the guidance, not the host contract.
+export function sharedCargoTarget(check, worker) {
+  if (!worker?.session_id || worker.workspace_kind !== "git_worktree" || worker.sandbox !== "workspace-write") return;
+  const cmd = typeof check === "string" ? check : check?.command;
+  const target = /^cargo(?:\.exe)?\s+(?:test|check|build|clippy)\s+(?:[^\s;&|<>]+\s+)*?--target-dir\s+([A-Za-z]:[\\/][^\s;&|<>]+)(?:\s|$)/i.exec(cmd?.trim())?.[1];
+  const key = target?.replaceAll("/", "\\").toLowerCase();
+  if (key && worker.guard_policy?.writableRoots?.some(root => root.replaceAll("/", "\\").toLowerCase() === key)) return key;
+}
+
+export function buildAcceptanceBlock(acceptance, { resume = false, platform = process.platform, sharedWorker } = {}) {
   const commands = Array.isArray(acceptance) ? acceptance.filter(Boolean) : [];
   if (commands.length === 0) return "";
-  const runner = 'Run node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI" to execute this exact contract through the supervisor\'s non-interactive Bash with errexit and pipefail. Do not retype the commands in zsh; the interactive shell is not the acceptance shell.';
+  // Studio heavy.ps1 takes a host-wide FIFO ticket outside the worktree.
+  // The authoritative post-exit checks run unchanged, including mixed lists.
+  if (platform === "win32" && commands.some(check =>
+    /^pwsh(?:\.exe)?\s+(?:-NoProfile\s+)?-File\s+["']?[^"']*[\\/]studio-iteration-scripts[\\/]heavy\.ps1["']?(?:\s|$)/i.test(
+      (typeof check === "string" ? check : check.command)?.trim()))) {
+    return [
+      "Supervisor runs the full acceptance contract after exit. The shared heavy.ps1 queue is outside your sandbox.",
+      "Do not launch it or the acceptance CLI yourself. Report acceptance as pending, not passed. Report any separate checks you actually ran.",
+      ...commands.map(check => `- ${typeof check === "string" ? check : JSON.stringify(check)}`)
+    ].join("\n");
+  }
+  if (platform === "win32" && commands.some(check => sharedCargoTarget(check, sharedWorker))) {
+    return [
+      "Supervisor runs the full acceptance contract after exit. The Cargo target is shared across worktrees.",
+      "The following commands in the task are host acceptance, not a second local run. Do not start the acceptance CLI or wait on the shared Cargo build yourself.",
+      "Finish the code and tests. Report host acceptance as pending, not passed. Report results only for separate checks you actually ran.",
+      ...commands.map(check => "- " + (typeof check === "string" ? check : JSON.stringify(check)))
+    ].join("\n");
+  }
+  const cli = workerCliCommands(platform).acceptance;
+  const runner = platform === "win32"
+    ? `Run ${cli} directly in PowerShell, not WSL or cmd. Verify JSON passed=true and actual checks; empty output is not success. If blocked, report the error; do not retry through another shell.`
+    : `Run ${cli} to execute this exact contract through the supervisor's non-interactive Bash with errexit and pipefail. Do not retype the commands in zsh; the interactive shell is not the acceptance shell.`;
   if (resume) {
     return ["Acceptance is unchanged.", runner, `Commands: ${commands.map((check) => typeof check === "string" ? check : JSON.stringify(check)).join(" ; ")}`].join("\n");
   }
@@ -108,8 +150,8 @@ export function buildAcceptanceBlock(acceptance, { resume = false } = {}) {
   ].join("\n");
 }
 
-export function buildReportPreamble({ resume = false, acceptance = null, outputSchema = true } = {}) {
-  const acceptanceBlock = buildAcceptanceBlock(acceptance, { resume });
+export function buildReportPreamble({ resume = false, acceptance = null, outputSchema = true, sharedWorker } = {}) {
+  const acceptanceBlock = buildAcceptanceBlock(acceptance, { resume, sharedWorker });
   const withAcceptance = (text) => (acceptanceBlock ? `${text}\n\n${acceptanceBlock}` : text);
   if (resume) {
     return withAcceptance(`Report as before using JSON with result string, verification string[] (every command you ran to check, with exit codes), not_done string[] (remaining work and risks). ${outputSchema ? "The output schema enforces these fields. " : "No output schema is active on this resume, so follow the shape yourself. "}Under 2000 characters, no list of changed files, quote raw errors verbatim.`);
@@ -136,10 +178,10 @@ export function withGoalPreamble(prompt, goalOptions) {
 // The whole frame: goal in front, task text, report format at the end.
 // nativeGoal false is a CLI with no goal of its own: it is told the objective
 // in a line, not to call goal tools it does not have.
-export function frameWorkerPrompt(prompt, goalOptions, { acceptance = null, outputSchema = true, nativeGoal = true } = {}) {
+export function frameWorkerPrompt(prompt, goalOptions, { acceptance = null, outputSchema = true, nativeGoal = true, sharedWorker } = {}) {
   const plainObjective = !goalOptions?.resume && goalOptions?.objective ? `Objective: ${goalOptions.objective}\n\n${prompt}` : prompt;
   const framed = nativeGoal ? withGoalPreamble(prompt, goalOptions) : plainObjective;
-  return `${framed}\n\n${buildReportPreamble({ resume: Boolean(goalOptions?.resume), acceptance, outputSchema })}`;
+  return `${framed}\n\n${buildReportPreamble({ resume: Boolean(goalOptions?.resume), acceptance, outputSchema, sharedWorker })}`;
 }
 
 // Claude's native /goal owns its Stop condition. MCP cannot silently replace

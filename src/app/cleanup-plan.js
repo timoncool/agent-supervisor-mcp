@@ -1,7 +1,8 @@
 // Plans and performs worktree cleanup. A plan classifies each worktree as
 // safe, review or blocked; applying one removes only safe worktrees, after
 // saving any uncommitted edits as a checkpoint commit on the worker's branch.
-// Branches, task rows, events, logs and artifacts are never removed.
+// Only verified landed branches can be retired. Task history is retained.
+import { retireLandedBranch } from "./land-branch.js";
 import { branchOf } from "../domain/worker-branch.js";
 import "./compose.js";
 import { cleanupVerdict, holdMsFrom } from "../domain/cleanup-policy.js";
@@ -10,17 +11,18 @@ import { runFile } from "../infra/process.js";
 import { runIdFor } from "../infra/store/db.js";
 import { appendTaskEvent } from "../infra/store/events.js";
 import { markCleanupPlanItemApplied, updateWorkItemDelivery } from "../infra/store/records.js";
-import { claimIdleTask, getTask, readTasks, releaseTaskRun } from "../infra/store/tasks.js";
+import { claimIdleTask, getTask, readActiveTasks, readTasks, releaseTaskRun } from "../infra/store/tasks.js";
 import { workspaceSetupIgnorePaths } from "../infra/worktree.js";
 import { cleanupFacts } from "./cleanup-facts.js";
 import { identityEnv } from "./landing.js";
-import { withWorktreeCreationLock } from "./worktree-setup.js";
+import { verifiedSetupLinks, withWorktreeCreationLock } from "./worktree-setup.js";
+import { symlink, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 export const CLEANUP_PLAN_TTL_MS = 15 * 60 * 1000;
-export const CLEANUP_POLICY = "keep_branch_and_evidence_checkpoint_before_removal";
-const RETAINED = ["branch", "task", "events", "jsonl", "artifacts"];
+export const CLEANUP_POLICY = "retire_proven_landed_refs_keep_evidence_and_unlanded_branches";
+const RETAINED = ["task", "events", "jsonl", "artifacts"];
 
 const git = (cwd, args, options = {}) => runGitAsync(cwd, args, { timeout: 15000, noOptionalLocks: true, ...options });
 const holdMs = () => holdMsFrom(process.env.AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS);
@@ -39,12 +41,16 @@ function directoryBytes(path) {
 // A plan item is only applied to the worktree it was made for: same commit,
 // same uncommitted paths.
 function fingerprintOf(task, facts) {
-  const proof = { path: resolve(task.worktree_path), head: facts.head, uncommitted: facts.uncommittedPaths, landed: facts.landed };
+  const proof = {
+    path: resolve(task.worktree_path), project: resolve(task.project_root), run: task.run_count,
+    head: facts.head, uncommitted: facts.uncommittedPaths, landed: facts.landed,
+    landedAt: task.landed_at, target: task.landed_branch, receipt: task.landed_head
+  };
   return createHash("sha256").update(JSON.stringify(proof)).digest("hex");
 }
 
-export async function assessWorktree(task, tasks, now = Date.now()) {
-  const facts = await cleanupFacts(task, tasks);
+export async function assessWorktree(task, tasks, now = Date.now(), { landOnly = false } = {}) {
+  const facts = await cleanupFacts(task, tasks, { landOnly });
   const result = cleanupVerdict(facts, { now, holdMs: holdMs() });
   return { ...result, facts, fingerprint: result.verdict === "safe" ? fingerprintOf(task, facts) : null };
 }
@@ -93,23 +99,28 @@ async function checkpointUncommitted(task) {
 // since it was assessed. The task is locked the way a dispatcher locks it, so
 // a resume cannot start in the directory while it is being removed. Returns
 // the checkpoint commit, or null.
-export async function removeSafeWorktree(task, fingerprint) {
+export async function removeSafeWorktree(task, fingerprint, { landOnly = false } = {}) {
   const claim = await claimIdleTask(task.id);
   if (!claim) throw new Error("the task is running or held by a dispatcher; nothing was removed");
   try {
-    const result = await assessWorktree(task, await readTasks());
-    if (result.verdict !== "safe") throw new Error(`worktree is no longer safe: ${result.reasons.join("; ")}`);
-    if (result.fingerprint !== fingerprint) throw new Error("worktree changed since cleanup plan; create a new plan");
     // The same lock that creating and restoring a worktree takes.
     return await withWorktreeCreationLock(task.project_root, async () => {
-      const checkpoint = result.checkpoint ? await checkpointUncommitted(task) : null;
-      // What is left now is setup links and ignored build output, neither of
-      // which is the worker's work; a plain remove would refuse them.
-      await git(task.project_root, ["worktree", "remove", "--force", task.worktree_path], { timeout: 120000 });
+      const current = await getTask(task.id);
+      const result = await assessWorktree(current, await readActiveTasks(), Date.now(), { landOnly });
+      if (result.verdict !== "safe") throw new Error(`worktree is no longer safe: ${result.reasons.join("; ")}`);
+      if (result.fingerprint !== fingerprint) throw new Error("worktree changed since cleanup plan; create a new plan");
+      const links = await verifiedSetupLinks(current.worktree_path, current.workspace_metadata?.setup);
+      const checkpoint = result.checkpoint ? await checkpointUncommitted(current) : null;
+      const detached = [];
       try {
-        await git(task.project_root, ["worktree", "prune"]);
-      } catch {
-        // pruning is housekeeping; the worktree is already gone
+        for (const link of links) {
+          await unlink(link.destination);
+          detached.push(link);
+        }
+        await git(current.project_root, ["worktree", "remove", current.worktree_path], { timeout: 120000 });
+      } catch (error) {
+        for (const link of detached) await symlink(link.source, link.destination, process.platform === "win32" ? "junction" : undefined);
+        throw error;
       }
       return checkpoint;
     });
@@ -120,7 +131,9 @@ export async function removeSafeWorktree(task, fingerprint) {
 
 export async function recordRemoval(task, { actor, planId = null, itemId = null, checkpoint = null, reasons = [] }) {
   const removedAt = new Date().toISOString();
-  await updateWorkItemDelivery(task.id, "cleanup_removed");
+  const current = await getTask(task.id);
+  const delivery = current.push_verified_at ? "push_verified" : current.landed_at ? "landed" : "cleanup_removed";
+  await updateWorkItemDelivery(task.id, delivery);
   await appendTaskEvent(task.id, {
     type: "supervisor.cleanup_removed",
     plan_id: planId,
@@ -129,8 +142,16 @@ export async function recordRemoval(task, { actor, planId = null, itemId = null,
     reasons,
     checkpoint_commit: checkpoint,
     branch: branchOf(task),
-    retained: RETAINED
+    retained: RETAINED,
+    branch_cleanup_pending: !!current.landed_at && !checkpoint
   }, { runId: runIdFor(task.id, task.run_count ?? 1), actor });
+  if (current.landed_at && !checkpoint) {
+    const meta = { actor: "land_cleanup", runId: runIdFor(task.id, task.run_count) };
+    await appendTaskEvent(task.id, { type: "supervisor.branch_pending", branch: branchOf(task) }, meta);
+    await retireLandedBranch(task).catch(error => {
+      process.stderr.write("[agent-supervisor] branch cleanup deferred: " + error.message.split("\n")[0] + "\n");
+    });
+  }
   return removedAt;
 }
 

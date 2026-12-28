@@ -85,6 +85,37 @@ export async function appendTaskEvent(taskId, event, options = {}) {
   return (await appendTaskEvents(taskId, [event], options))[0];
 }
 
+// A consumer must never see a delivered row without the matching event
+// (or be tempted to reapply it after a process crash). The caller owns the
+// worker claim; compare the immutable attempt again inside the write lock.
+export async function commitLandedEvent(task, event) {
+  await ensureFilesystem();
+  const db = openDb();
+  const { id, run_count: run, base_commit: base } = task;
+  const runId = runIdFor(id, run ?? 1);
+  const stored = storedForm(event, { bodyInLog: false, offset: null });
+  return runWithRetry(db, () => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const { landed_at: at, branch, head } = event;
+      const result = db.prepare(`UPDATE tasks SET landed_at=?, landed_head=?, landed_branch=?, updated_at=?
+        WHERE id=? AND run_count IS ? AND base_commit IS ? AND landed_at IS ? AND landed_head IS ?`)
+        .run(at, head, branch, at, id, run ?? 0, base ?? null, task.landed_at ?? null, task.landed_head ?? null);
+      if (result.changes !== 1) throw new Error("delivery_attempt_changed");
+      db.prepare("UPDATE work_items SET delivery_state='landed', updated_at=? WHERE task_id=?").run(at, id);
+      const inserted = db.prepare(`INSERT INTO task_events
+        (task_id,run_id,seq,created_at,actor,event_type,payload,payload_sha256)
+        SELECT ?,?,COALESCE(MAX(seq),0)+1,?,'supervisor',?,?,? FROM task_events WHERE task_id=?`)
+        .run(id, runId, at, event.type, stored.payload, stored.sha256, id);
+      db.exec("COMMIT");
+      return { id: Number(inserted.lastInsertRowid), run_id: runId, actor: "supervisor" };
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  });
+}
+
 export async function readTaskEvents(taskId, limit = 100, kinds = null) {
   await ensureFilesystem();
   const kindList = Array.isArray(kinds) && kinds.length > 0 ? kinds : null;

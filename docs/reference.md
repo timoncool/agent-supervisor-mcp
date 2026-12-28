@@ -22,14 +22,14 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 |---|---|---|
 | `preflight_worker` | `cwd`, `probe_commands`, `acceptance`, `owned_paths`, `title`, `runner`, `model`, `reasoning_effort`, `workspace`, `sandbox`, `context`, `limits` | 带 `probe_commands`：用和目标 worker 相同的 workspace、sandbox、守卫起一个短 probe，返回它的 id。只带 `acceptance`：立刻在 `cwd` 里跑这些验收命令并返回结果，不建 worker |
 | `create_worker` | `task`, `cwd`, **`owned_paths`**, **`goal`**, `title`, `followup_of`, `depends_on`, `preflight_id`, `runner`, `model`, `reasoning_effort`, `session`, `workspace`, `sandbox`, `context`, `acceptance`, `limits` | 派一路。带 `followup_of` 时从那路的分支接着干，没给的参数沿用它的，此时 `cwd`、`owned_paths`、`goal` 可省。`runner` 选 CLI：`codex`（默认）或 `claude`，各自能力见 [runner.md](runner.md) |
-| `resume_worker` | `task_id`, `prompt`, `rebase_onto`, `context_files`, `acceptance` | 接同一个会话继续跑。`rebase_onto` 先把 worktree 挪到新的提交上，冲突原样退回、不起 worker |
+| `resume_worker` | `task_id`, `prompt`, `expected_run`, `rebase_onto`, `return_conflict`, `context_files`, `acceptance` | 同会话继续。默认变基冲突则中止。`return_conflict: true` 需指定轮次和完整目标 SHA，不可替换验收。仅限干净工作树上已提交的自有普通文件修改，原验收必须含 `git diff --check`。旧提交保留备份，冲突标记只出现在原作者工作树的未暂存草稿，必须重新检查，不能直接合并。 |
 | `cancel_worker` | `task_id` | 终止 worker 或它正在跑的验收。worktree 和已有改动保留 |
 | `poll_workers` | `cursor`, `status`, `limit` | 不带 `cursor`：全部 worker 的状态表（封顶 7000 字节）加一个 `next_cursor`，只读。带 `cursor`：只返回这之后的变化，并顺带恢复一次已死的第一轮、清掉可清的 worktree |
 | `wait_workers` | `task_ids`, `mode`, `timeout_ms`, `allow_long_wait`, `emit_progress`, `compact`, `include_events`, `event_limit`, `poll_ms` | 等到结算，单次最多 60 秒。返回 `timeout_capped` 和 `termination_reason` |
 | `get_worker` | `task_id`, `include`, `max_chars`, `event_limit`, `event_kinds`, `result_limit`, `include_files` | 读一个 worker。`include` 可选 `status` / `result` / `goal` / `events` / `evidence` / `context` / `preflight` / `prompt`；不给就是一段话摘要，给一项返回那一项，给多项按项分组 |
 | `get_worker_diff` | `task_id`, `file`, `hunk`, `page_size`, `cursor`, `max_chars`, `paths` | worker 实际改了什么。默认文件索引和 hunk 数，按 `file` + `hunk` / `cursor` 分页读 patch |
 | `ask_worker` | `task_id`, `question`, `timeout_ms`, `max_chars`, `fresh`, `end` | 旁路问一句。线程 fork 成只读会话，没网络、没 MCP 工具，worker 本身不动 |
-| `land_worker` | `task_id`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔。若验收通过后目标分支已超前于验收所用的基点，直接落地会返回 `acceptance_stale`；用 `resume_worker` 带 `rebase_onto: "HEAD"` 重新验收，或用 `ignore_acceptance` 跳过检查 |
+| `land_worker` | `task_id`, `manual_integration`, `commit_message`, `onto`, `include_followup_parents`, `commit_messages`, `ignore_acceptance`, `allow_outside_owned` | 把 worker 的提交 cherry-pick 到派单目录的当前分支。`commit_message` 先替它把未提交改动提交成一笔。若验收通过后目标分支已超前于验收所用的基点，直接落地会返回 `acceptance_stale`；用 `resume_worker` 带 `rebase_onto: "HEAD"` 重新验收，或用 `ignore_acceptance` 跳过检查 若多个待落地提交已经压缩为一笔，不重复应用。仅当主线上最近触及这些路径的提交完整匹配净改动（路径、模式、前后 blob ID）且当前文件状态一致时才认可；`matched_head` 指向该提交，而非之后无关的 HEAD。若 worker HEAD 已是目标分支的祖先，且仅因 LF 规则而显示变更的 CRLF 文件原始字节一致，可只补记落地凭证；不允许借此合入越界改动。 手动合入后，单独调用 `land_worker`，传 `manual_integration: {head, run, evidence}`（该任务最后改动的完整目标 SHA、当前轮次、主线程审查与集成测试日志）。只核对已提交的精确净改动，可跨提交或与其他任务同批；不重放，不更改原验收。核对 `matched_head`。替代方案、放弃和 `manual_fix` 备注不算合入。 目标分支首次父链上最后修改这些文件的提交必须是 head，严格核对路径、模式、删除项及 blob。工作区不干净、轮次不符、改动不全或后来文件又改过都会拒绝。不能与代提交、豁免或链式合入同时使用。重复调用不会重复记账，检查 `lifecycle_recorded`。原验收失败仍阻止依赖。统计中 `manual_landings` 是 `landed` 的子集。 |
 | `verify_push` | `task_id`, `remote`, `branch` | fetch 远端分支并证明合入的提交已可达。只验证，不 push |
 | `cleanup` | `action`, `task_ids`, `project_root`, `plan_id`, `item_ids`, `limit` | `plan`：每个 worktree 的判定和原因；`apply`：立刻清掉选中的 SAFE 项；`history`：清理记录 |
 | `find_works` | `session_id`, `query`, `limit` | 一个 session 的全部 worker，或在标题、目标、prompt、最后消息里找子串 |
@@ -56,7 +56,7 @@ CLI 使用与 MCP 相同的工具和参数，每次调用都是加载最新代�
 
 不带 `followup_of` 时 `cwd`、`owned_paths`、`goal.objective` 必填。写 worker 还必须通过 preflight：先用同一套参数跑带 `probe_commands` 的 `preflight_worker`，通过后把它的 id 填进 `preflight_id`。`owned_paths` 的写冲突在派单时预留，运行时 guard 会查直接写入，land 会再查完整 diff。
 
-`acceptance` 在 Bash 中启用 `errexit` 和 `pipefail`：未处理的失败会停止检查，`npm test | tail` 中的测试失败也会保留。worker 自查必须运行 `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，它只读 supervisor 状态库中的验收契约，不需要写数据目录；不要手抄到 zsh，变量拆词等交互壳差异不会污染证据。写 worker 不能只用 `test -s`、`test -f` 或 `[ -e ]` 这类文件存在性命令交付；要加真实 test、endpoint probe 或结构化执行证据。识别到的 test runner 输出 `no tests to run` / `[no test files]` 时，即使退出码是 0 也判失败。预期失败用 `if` 或 `||` 显式处理；超时始终判失败，即使命令收到终止信号后退出 0。Windows 需要 Git for Windows 的 Bash；找不到会报错。显示的输出会裁剪，退出码不会因此改变。
+`acceptance` 在 Bash 中启用 `errexit` 和 `pipefail`：未处理的失败会停止检查，`npm test | tail` 中的测试失败也会保留。worker 自查在 PowerShell 运行 `node "$env:AGENT_SUPERVISOR_ACCEPTANCE_CLI"`，在 POSIX shell 运行 `node "$AGENT_SUPERVISOR_ACCEPTANCE_CLI"`。必须核对实际 JSON 结果，不能只看退出码。Windows 上用 studio-iteration-scripts/heavy.ps1 排队的契约仅由宿主在 worker 退出后执行。自查工具只读 supervisor 状态库中的验收契约，不需要写数据目录；不要手抄到 zsh，变量拆词等交互壳差异不会污染证据。写 worker 不能只用 `test -s`、`test -f` 或 `[ -e ]` 这类文件存在性命令交付；要加真实 test、endpoint probe 或结构化执行证据。识别到的 test runner 输出 `no tests to run` / `[no test files]` 时，即使退出码是 0 也判失败。预期失败用 `if` 或 `||` 显式处理；超时始终判失败，即使命令收到终止信号后退出 0。Windows 需要 Git for Windows 的 Bash；找不到会报错。显示的输出会裁剪，退出码不会因此改变。 Windows 会话开启 allow-overlap 时，若 Git 工作树把 Cargo 的绝对 `--target-dir` 声明为可写根目录，首次运行和恢复均由宿主在 worker 退出后执行完整验收列表，不让 worker 重复排队。待验收不等于通过。 宿主验收与集成复验在命令计时前按共享目标目录排队。连续命令共用一轮；取消、失败或换目标即释放。失效票据会过期，构建仍由 Cargo 自身加锁。
 
 `package.json` 仓库里，如果 `acceptance` 使用 `npm`、`pnpm`、`vitest`、`vue-tsc`、`eslint`、`nuxi` 等本地 JavaScript 工具，而派单没有 `workspace.setup`，会直接拒绝为 `workspace_setup_required`。这条是 runtime 硬门禁，不再靠模型记得手工链接依赖。
 
@@ -126,7 +126,7 @@ workspace-write默认sandbox.network_access:false；需要ssh/联网验证显式
 
 owned_paths 预留和任务入库在同一事务内，跨MCP并发派单/恢复不能抢同一输出；验收或退出尚未结算时仍保留归属。Git工作区隔离创建失败明确报错，不退回主目录执行；非 Git `scratch` 也不落回原目录。
 
-清理默认自动进行：带 `cursor` 的 `poll_workers` 每 10 分钟最多顺带扫一次，把 SAFE 的 worktree 删掉，并在返回里用 `cleaned` 列出。判定规则：
+`land_worker` 记录合入且确认目标分支可达后，立即释放该 worker 已登记且干净的 worktree，无需轮询或推送。占用或不安全时查看 `cleanup.reason`，MCP 服务启动及运行中会重试。旧任务未记录根目录时，可用 `SUPERVISOR_MANAGED_WORKTREES_DIRS` 指定可信绝对路径（分隔符同 PATH）。带 `cursor` 的 `poll_workers` 另每 10 分钟最多扫一次，在 `cleaned` 列出清理结果。判定规则：
 
 | 情况 | 判定 |
 |---|---|
@@ -136,13 +136,15 @@ owned_paths 预留和任务入库在同一事务内，跨MCP并发派单/恢复�
 | 有未合入的提交或未提交的改动 | 保留期内 REVIEW，到期后 SAFE |
 | 路径、分支或 Git 注册对不上 | REVIEW，不自动处理 |
 
-保留期默认 7 天，从 worker 结束算起，用 `AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS` 改。到期删除前，未提交的改动会先存成一笔提交放到 `worker/<id>` 分支上，`workspace.setup` 链进来的路径和被 gitignore 的构建产物不算改动、不保存。分支、task、事件、JSONL、artifact 永远保留。
+保留期默认 7 天，从 worker 结束算起，用 `AGENT_SUPERVISOR_CLEANUP_HOLD_DAYS` 改。到期删除前，未提交的改动会先存成一笔提交放到 `worker/<id>` 分支上。已核实的 setup 链接及未变的忽略产物可清理；未知忽略文件或目录内的 artifact 会阻止删除。分支、task、事件、JSONL、artifact 永远保留。
 
-worktree 被清掉后，`resume_worker`、`land_worker`、`ask_worker`、`get_worker_diff` 会从分支把它重新切出来，`workspace.setup` 也会重做，所以清理不会让没做完的活接不回来。
+清理后 `get_worker_diff` 直接读分支，重复合入只核对凭证，不重建目录。`resume_worker`、`ask_worker` 和合入未完成的工作仍可从分支恢复并重做 `workspace.setup`。
 
 手动入口：`cleanup` 看判定和原因，`cleanup` 立刻清 SAFE 项；命令行是 `agent-supervisor-cleanup --dry-run` 和 `agent-supervisor-cleanup --apply --plan <plan_id> --item <item_id>`。`AGENT_SUPERVISOR_NO_AUTO_CLEANUP=1` 关掉自动清理，只留手动。研究型 worker 的 scratch 目录按同一个保留期清。
 
 ## 看板里有什么
+
+外部重试后，等待时间从队列交接和当前轮验收通过两者中较晚的时间算起。旧轮次不会重置计时。手动集成的提交号是负责人备注，不是合入凭据。只剩一份待派任务时提示补充，不自动启动新任务。
 
 | 位置 | 内容 |
 |---|---|
@@ -228,3 +230,12 @@ GUI 客户端（Claude Desktop、Cursor、Windsurf）不在本安装器的自动
 - npm 装的 CLI 是 `codex.cmd`，Node 拒绝直接 spawn 它。这里绕到 `node_modules/@openai/codex/bin/codex.js` 用 `node` 起，不用 `shell: true`，那样取消时只杀得掉 shell。
 - 跨进程取消用 `taskkill /PID <pid> /T /F` 杀整棵树，先确认那个 pid 跑的是 codex。
 - 除 `PATH` 外还探 `%APPDATA%\npm`、`%LOCALAPPDATA%\pnpm`、`%LOCALAPPDATA%\Volta\bin`、`%ProgramFiles%\nodejs`。
+
+
+### Codex System
+
+配置 SUPERVISOR_HOME/model-policy.json 后，preflight_worker 和 create_worker 支持 worker_profile（standard、complex、mechanical、economy）。显式模型和推理级别优先。无法解析的审查结果不能通过。
+
+可选 SUPERVISOR_HOME/session-limits.json：`{"version":1,"maxReturns":{"demo":10}}` 允许 demo 会话中每个任务最多返工十次，不含首次运行。不影响其他会话。遇到 session_returns_exhausted 时由主线程检查结果，停止自动重试。
+
+[滚动队列与模型配置](../examples/rolling-queue/README.md) · 看板区分执行完成、测试、评审和合入。环境探测只校验并固定文件哈希，不重复发送源码正文。

@@ -8,17 +8,45 @@ import { getTask, upsertTask } from "../../../infra/store/tasks.js";
 import { errorResult, textResult } from "../result.js";
 import { z } from "zod";
 
+export const manualIntegrationSchema = z.object({
+  head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+  run: z.number().int().positive(),
+  evidence: z.string().trim().min(1).max(2000).describe("Lead review and integrated test result, with log reference")
+}).strict();
+
+const commit = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const reviewedSchema = z.object({
+  run: z.number().int().positive(), base: commit, head: commit, tree: commit,
+  report_sha256: z.string().regex(/^[a-f0-9]{64}$/)
+}).strict();
+
 export const landCodexWorkerOp = {
   input: z.object({
       task_id: z.string().min(1),
       onto: z.string().min(1).optional(),
+      manualIntegration: manualIntegrationSchema.optional(),
+      reviewed: reviewedSchema.optional(),
+      checkpointRun: z.number().int().positive().optional(),
+      preparedHead: commit.optional(),
+      prepareOnly: z.boolean().default(false),
       commitMessage: z.string().min(1).optional(),
       includeFollowupParents: z.boolean().default(false),
       commitMessages: z.record(z.string(), z.string().min(1)).optional(),
       ignoreAcceptance: z.boolean().default(false),
       allowOutsideOwned: z.boolean().default(false)
     }),
-  handler: async ({ task_id, onto, commitMessage, includeFollowupParents, commitMessages, ignoreAcceptance, allowOutsideOwned }) => {
+  handler: async ({ task_id, onto, manualIntegration, reviewed, prepareOnly, preparedHead, checkpointRun,
+      commitMessage, includeFollowupParents, commitMessages, ignoreAcceptance, allowOutsideOwned }) => {
+    if (checkpointRun && (reviewed || includeFollowupParents || ignoreAcceptance || manualIntegration ||
+        allowOutsideOwned || commitMessages || commitMessage)) return textResult({ error: "invalid_arguments" });
+    if (((prepareOnly || preparedHead) && !reviewed) ||
+        (reviewed && (!onto || prepareOnly === Boolean(preparedHead) || manualIntegration || includeFollowupParents ||
+        commitMessages || commitMessage || ignoreAcceptance || allowOutsideOwned))) {
+      return textResult({ error: "invalid_arguments", reason: "reviewed needs onto and exactly one of prepare_only or prepared_head, without chain, manual receipt, commit or overrides" });
+    }
+    if (manualIntegration && (includeFollowupParents || commitMessages || commitMessage || ignoreAcceptance || allowOutsideOwned)) {
+      return textResult({ error: "invalid_arguments", reason: "manual_integration is receipt-only; no chain, commit or overrides" });
+    }
     if (!includeFollowupParents) {
       const task = await getTask(task_id);
       if (task?.followup_of) {
@@ -44,7 +72,8 @@ export const landCodexWorkerOp = {
           });
         }
       }
-      return textResult(await landOneWorkerTask(task_id, { onto, commitMessage, ignoreAcceptance, allowOutsideOwned }));
+      return textResult(await landOneWorkerTask(task_id, { onto, manualIntegration, reviewed, prepareOnly, preparedHead, checkpointRun,
+        commitMessage, ignoreAcceptance, allowOutsideOwned }));
     }
     let ids;
     try { ids = await followupChainIds(task_id); }

@@ -8,9 +8,10 @@ import { restoreEventBodies } from "../../infra/store/event-body.js";
 import { listTaskEventKinds, readAgentMessages, readTaskEvents } from "../../infra/store/events.js";
 import { reconcileDetachedActiveTasks } from "../../infra/store/reconcile.js";
 import { readSessions } from "../../infra/store/sessions.js";
-import { getTask, readTaskSummaries } from "../../infra/store/tasks.js";
+import { getTask, isPidAlive, readTaskSummaries } from "../../infra/store/tasks.js";
 import { readTaskChanges } from "../../infra/worktree.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
+import { projectQueues } from "./queue-receipts.js";
 
 const NO_SESSION = "none";
 
@@ -143,14 +144,24 @@ function queueTaskRow(task) {
     model: task.model ?? null,
     review_model: task.review_model ?? null,
     worker_id: task.worker_id ?? task.result?.workerId ?? null,
+    manual_head: task.status === "manual" && typeof task.leadEvidence === "string"
+      ? /^Integration ([a-f0-9]{40}|[a-f0-9]{64})\b/i.exec(task.leadEvidence)?.[1] ?? null : null,
     depends_on: task.depends_on ?? [],
     error: clip(task.error, 200),
-    updated_at: task.updated_at ?? null
+    updated_at: task.updated_at ?? null,
+    finished_at: task.finished_at ?? null
   };
 }
 
-// Wave queues are plain JSON files the dispatcher rewrites as tasks move;
-// reading them is enough to show every task's live phase without touching the store.
+function dispatcherState(path) {
+  try {
+    const { pid } = JSON.parse(readFileSync(path + ".dispatcher.lock", "utf8"));
+    return Number.isSafeInteger(pid) && pid > 0 ? isPidAlive(pid) : null;
+  } catch (error) {
+    return error.code === "ENOENT" ? false : null;
+  }
+}
+
 export function readQueuesOverview() {
   const dir = join(supervisorRoot, "queues");
   if (!existsSync(dir)) return [];
@@ -161,15 +172,15 @@ export function readQueuesOverview() {
     try {
       const queue = JSON.parse(readFileSync(path, "utf8"));
       if (!Array.isArray(queue.tasks)) continue;
-      const counts = {};
-      for (const task of queue.tasks) counts[task.status ?? "pending"] = (counts[task.status ?? "pending"] ?? 0) + 1;
+      const mtime = statSync(path).mtimeMs;
       entries.push({
+        queue,
         name: queue.name || basename(file, ".json"),
         file,
-        mtime: statSync(path).mtimeMs,
-        updated_at: new Date(statSync(path).mtimeMs).toISOString(),
-        active_count: (counts.running ?? 0) + (counts.pending ?? 0),
-        counts,
+        mtime,
+        updated_at: new Date(mtime).toISOString(),
+        lead_limit: Number.isInteger(queue.maxAwaitingLead) ? queue.maxAwaitingLead : null,
+        dispatcher: queue.maxAwaitingLead != null ? dispatcherState(path) : null,
         tasks: queue.tasks.map(queueTaskRow)
       });
     } catch {
@@ -177,8 +188,9 @@ export function readQueuesOverview() {
     }
   }
   entries.sort((a, b) => b.mtime - a.mtime);
-  return entries
-    .filter((entry, index) => index < 6 || entry.active_count > 0)
+  // File visibility follows the plan even if the store is locked during this poll.
+  return projectQueues(entries)
+    .filter((_, index) => index < 6 || entries[index].tasks.some(task => ["running", "pending", "done"].includes(task.status)))
     .map(({ mtime: _mtime, ...entry }) => entry);
 }
 
@@ -232,6 +244,14 @@ export async function session(key, { limit, offset } = { limit: 40, offset: 0 })
   const page = paginate(ordered, { limit, offset });
   return {
     ...sessionRow(key, tasks, meta),
+    worker_ids: tasks.map(task => task.id),
+    check_times: Object.fromEntries(tasks.filter(task => task.status === "completed" &&
+      task.acceptance_results?.run === task.run_count && task.acceptance_results?.status === "passed" &&
+      task.check_finished && !task.landed_at).map(task => [task.id, task.check_finished])),
+    landed_ids: tasks.filter(task => task.landed_at && task.landed_head).map(task => task.id),
+    testing_ids: tasks.filter(task => task.status === "completed" &&
+      task.acceptance_results?.run === task.run_count &&
+      ["pending","running"].includes(task.acceptance_results?.status)).map(task => task.id),
     offset: page.offset,
     limit: page.limit,
     has_more: page.has_more,
