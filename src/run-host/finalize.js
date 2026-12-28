@@ -18,21 +18,24 @@ import { projectOutcomeFacts } from "./outcome-facts.js";
 import { queueEventLines } from "./streams.js";
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { supervisorRoot } from "../infra/paths.js";
-// Кэш приёмки по дереву и digest команд лежит в queues/ под SUPERVISOR_HOME.
-const ACCEPTANCE_CACHE_FILE = join(supervisorRoot, "queues", "acceptance-cache.json");
+// Кэш приёмки по дереву и digest команд лежит в data/ под SUPERVISOR_HOME (не в queues/: тот каталог сканирует борда).
+const ACCEPTANCE_CACHE_FILE = join(supervisorRoot, "data", "acceptance-cache.json");
 function acceptanceCacheKey(tree, digest) { return tree + ":" + digest; }
-function acceptanceCacheRead(key) {
-  try { const c = JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")); return !!(c && c[key] && c[key].passed); } catch { return false; }
+function acceptanceCacheLoad() {
+  try { return JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")) || {}; } catch { return {}; }
 }
+function acceptanceCacheRead(cache, key) { return !!(cache && cache[key] && cache[key].passed); }
 function acceptanceCacheWrite(key) {
   try {
-    let c = {}; try { c = JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")) || {}; } catch {}
+    const c = acceptanceCacheLoad();
     c[key] = { passed: true, at: new Date().toISOString() };
-    writeFileSync(ACCEPTANCE_CACHE_FILE, JSON.stringify(c, null, 1), "utf8");
-  } catch {}
+    const tmp = ACCEPTANCE_CACHE_FILE + "." + process.pid + ".tmp";
+    writeFileSync(tmp, JSON.stringify(c, null, 1), "utf8");
+    renameSync(tmp, ACCEPTANCE_CACHE_FILE);
+  } catch { /* кэш необязателен: miss безопасен */ }
 }
 
 function terminalStatus(run, stored, code, signal) {
@@ -240,8 +243,10 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
   });
   const accDigest = commandDigest({ ...next, acceptance });
   const accCacheKey = before ? acceptanceCacheKey(before, accDigest) : null;
+  const simpleChecks = Array.isArray(acceptance) && acceptance.every(c => typeof c === "string");
+  const cacheAllowed = eligible && !gate && simpleChecks && !!accCacheKey;
   let results;
-  if (accCacheKey && acceptanceCacheRead(accCacheKey)) {
+  if (cacheAllowed && acceptanceCacheRead(acceptanceCacheLoad(), accCacheKey)) {
     results = { status: "passed", passed: true, run: live.run_count, started_at: finishedAt, finished_at: new Date().toISOString(),
       checks: (Array.isArray(acceptance) ? acceptance : []).map(c => ({ command: typeof c === "string" ? c : (c && c.command) || JSON.stringify(c),
         exit_code: 0, passed: true, cached: true, output_tail: "(acceptance cache hit)" })) };
@@ -253,7 +258,7 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
     if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
       results.tested_tree = before;
       results.commands_sha256 = accDigest;
-      if (accCacheKey) acceptanceCacheWrite(accCacheKey);
+      if (cacheAllowed) acceptanceCacheWrite(accCacheKey);
     }
   }
   acceptanceRuns.delete(record.id);
@@ -265,7 +270,7 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
     ...next,
     acceptance_results: results,
     current_action: results.pre_review?.verdict === "issues" ? "Review found defects; build not started"
-      : results.status === "passed"
+      : results.status === "passed" && next.status !== "failed"
       ? "Completed, acceptance passed"
       : results.status === "failed"
         ? `Acceptance failed: ${failingCheckLabel(failing, results)}`
