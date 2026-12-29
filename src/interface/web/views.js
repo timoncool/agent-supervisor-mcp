@@ -154,13 +154,36 @@ function queueTaskRow(task) {
   };
 }
 
-function dispatcherState(path) {
+export function dispatcherState(path) {
   try {
     const { pid } = JSON.parse(readFileSync(path + ".dispatcher.lock", "utf8"));
-    return Number.isSafeInteger(pid) && pid > 0 ? isPidAlive(pid) : null;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+    if (isPidAlive(pid)) return true;
+  } catch (error) {
+    if (error.code !== "ENOENT") return null;
+  }
+  // Independent dispatcher: observation only, never create or claim an owner lock.
+  try {
+    const state = JSON.parse(readFileSync(path + ".autodispatch.pid", "utf8"));
+    if (state.queue !== basename(path) || !Number.isSafeInteger(state.pid) || state.pid <= 0) return null;
+    if (!isPidAlive(state.pid)) return false;
+    const age = Date.now() - Math.floor(statSync(join(path, "..", "autodispatch.log")).mtimeMs);
+    return age >= 0 && age < 300000 ? true : null;
   } catch (error) {
     return error.code === "ENOENT" ? false : null;
   }
+}
+
+export function explainDependencies(entry) {
+  const states = new Map(entry.tasks.map(row => [row.id, row.status]));
+  for (const row of entry.tasks) {
+    if (row.status !== "deferred" || !Array.isArray(row.depends_on)) continue;
+    const pending = row.depends_on.filter(id => states.get(id) !== "landed");
+    if (pending.length && /^(?:ТЗ зарегистрировано|registered$|deferred$)/i.test(row.phase || "deferred")) {
+      row.phase = "Ждёт " + pending.join(", ");
+    }
+  }
+  return entry;
 }
 
 export function readQueuesOverview() {
@@ -191,6 +214,7 @@ export function readQueuesOverview() {
   entries.sort((a, b) => b.mtime - a.mtime);
   // File visibility follows the plan even if the store is locked during this poll.
   return projectQueues(entries)
+    .map(explainDependencies)
     .filter((entry, index) => entry.activity || index < 6 ||
       entries[index].tasks.some(task => ["running", "pending", "done"].includes(task.status)))
     .map(({ mtime: _mtime, ...entry }) => entry);
