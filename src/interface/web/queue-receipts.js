@@ -1,4 +1,5 @@
 import { liveCapacity, queueCycle } from "./queue-cycle.js";
+import { readIntegrations, verifiedIntegration } from "./verified-integrations.js";
 import { supervisorRoot } from "../../infra/paths.js";
 import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -275,6 +276,7 @@ function sharedActivity(entry, tasks, pairs, workers, scope) {
 }
 
 export function projectQueues(entries) {
+  const verified = readIntegrations(join(supervisorRoot, "data", "verified-integrations.json"));
   const shared = board && entries.find(entry => entry.file === board.file && entry.queue.name === board.name);
   const scope = shared ? [board.primary, board.service] : [];
   const pairs = shared ? readPairs() : [];
@@ -295,7 +297,8 @@ export function projectQueues(entries) {
     const tasks = entry.tasks.map((row, index) => {
       const worker = workers?.get(row.worker_id);
       const task = queue.tasks[index];
-      const current = project(row, task, entry, worker, entry === shared ? scope : []);
+      const current = verifiedIntegration(verified, entry.name, row, task) ??
+        project(row, task, entry, worker, entry === shared ? scope : []);
       return cycle ? cycle(task, current, worker) : current;
     });
     if (entry === shared) {
