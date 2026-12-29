@@ -282,10 +282,10 @@ test("rebase after landing skips integrated patches that main has since edited",
     assert.equal(landed.head, git(dir, ["rev-parse", "HEAD"]));
     assert.equal(existsSync(created.worktree_path), false, JSON.stringify(landed));
     const branch = `worker/${created.id}`;
-    assert.equal(git(dir, ["branch", "--list", branch]), "");
+    assert.equal(git(dir, ["rev-parse", `refs/heads/${branch}`]), integrated);
     await advanceMain(dir, "first.txt", "main extended the landed result\n");
     const onto = git(dir, ["rev-parse", "HEAD"]);
-    git(dir, ["worktree", "add", "-b", branch, created.worktree_path, integrated]);
+    git(dir, ["worktree", "add", created.worktree_path, branch]);
     assert.equal(git(created.worktree_path, ["rev-parse", "HEAD"]), integrated);
     await writeFile(join(created.worktree_path, "new.txt"), "worker addition\n");
     git(created.worktree_path, ["add", "new.txt"]);

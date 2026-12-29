@@ -64,8 +64,7 @@ test("a split manual integration has one real receipt, keeps failed checks and f
     assert.equal(again.lifecycle_recorded, false);
     assert.equal((await record(tip)).error, "delivery_already_recorded");
     assert.equal(git(dir, ["rev-parse", "HEAD"]), tip);
-    assert.equal(git(dir, ["branch", "--list", "worker/" + id]), "");
-    assert.equal(git(dir, ["rev-parse", `refs/supervisor/checkpoints/${id}/1`]), original);
+    assert.equal(git(dir, ["rev-parse", `refs/heads/worker/${id}`]), original);
     assert.equal(git(dir, ["show", `${head}:music [2].txt`]), "final");
     const row = db.prepare("SELECT landed_head, acceptance_results FROM tasks WHERE id=?").get(id);
     assert.equal(row.landed_head, head);

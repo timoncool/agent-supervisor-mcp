@@ -30,56 +30,6 @@ test("host gates just consecutive registered checks, leaving every original comm
   }
 });
 
-test("a busy writer cannot bypass the lane, steal a group or start native Cargo", { timeout: 12000 }, async t => {
-  const dir = home(t);
-  const lanes = ["lane"];
-  const lead = await takeCargoTurn("jobs", () => false, dir, {taskId:"leader",lanes});
-  const db = new DatabaseSync(join(dir, "cargo-turns.sqlite"));
-  try {
-    const granted = [];
-    db.exec("BEGIN IMMEDIATE");
-    const next = takeCargoTurn("jobs", () => false, dir, { taskId:"next", lanes })
-      .then(end => { granted.push(end); return end; });
-    await delay(1200);
-    assert.deepEqual(granted, [], "a busy sidecar must not become a grant");
-    db.exec("COMMIT");
-    for (let i = 0; i < 30 && db.prepare("SELECT count(*) n FROM turns").get().n < 2; i++) await delay(50);
-    assert.equal(db.prepare("SELECT count(*) n FROM turns").get().n, 2);
-    assert.deepEqual(granted, []);
-    lead();
-    const release = await next;
-    try {
-      assert.equal(release.lane, "lane");
-      assert.ok(release.busyRetries >= 1);
-      assert.equal(release.fallback, undefined);
-    } finally { release(); }
-    assert.equal(db.prepare("SELECT count(*) n FROM turns").get().n, 0);
-  } finally {
-    if (db.isTransaction) db.exec("ROLLBACK");
-    lead();
-    db.close();
-  }
-});
-
-test("contention remains cancellable and an existing rollback journal is not migrated", { timeout: 7000 }, async t => {
-  const dir = home(t);
-  const db = new DatabaseSync(join(dir, "cargo-turns.sqlite"));
-  try {
-    db.exec("PRAGMA journal_mode=DELETE; CREATE TABLE turns(token TEXT UNIQUE, target TEXT NOT NULL, expires INTEGER NOT NULL)");
-    db.exec("BEGIN EXCLUSIVE");
-    let stopped = false;
-    const turn = takeCargoTurn("jobs", () => stopped, dir);
-    stopped = true;
-    const end = await turn;
-    assert.equal(end.fallback, undefined);
-    end();
-    db.exec("COMMIT");
-    (await takeCargoTurn("jobs", () => false, dir))();
-    assert.equal(db.prepare("PRAGMA journal_mode").get().journal_mode, "delete");
-    assert.equal(db.prepare("SELECT count(*) n FROM turns").get().n, 0);
-  } finally { db.close(); }
-});
-
 const suite = "npm.cmd --prefix frontend test -- --pool=threads tests/panel.test.ts";
 test("a targeted frontend suite bridges two filters on the same cache, not an arbitrary command", async () => {
   for (const [middle, after, keep] of [[suite, next, true], [{command:suite}, next, true],

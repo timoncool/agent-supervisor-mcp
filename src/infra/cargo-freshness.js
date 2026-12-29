@@ -3,7 +3,8 @@
 // sources predate that executable. Refresh the local compilation roots on
 // acquisition, not before waiting. Keep external crates and the build cache.
 import { lstat, open, readFile, realpath, statfs } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { buildLanes } from "./cargo-lanes.js";
 import { supervisorRoot } from "./paths.js";
 import { promisify } from "node:util";
 import { findBinaryPath } from "./bin-resolver.js";
@@ -13,12 +14,18 @@ import { runFile } from "./process.js";
 // CI can disable incremental compilation even for a local debug build.
 // This is an opt-in performance hint, not a source of writable roots.
 // The caller has already acquired the exact target and refreshed its inputs.
-export async function incrementalHostTest({ target, sessionId, command, env },
-  dir = join(supervisorRoot, "queues"), space = statfs) {
+export async function incrementalHostTest({ target, sessionId, command, env, lane, worker },
+  dir = join(supervisorRoot, "queues"), space = statfs, local = process.env.LOCALAPPDATA) {
   if (!target || !/^[\w-][\w.-]*$/.test(sessionId ?? "") ||
       Object.keys(env).some(k => /^CARGO_(?:(?:BUILD_)?INCREMENTAL|PROFILE_(?:TEST|DEV)_INCREMENTAL)$/i.test(k))) return false;
   const flags = command.split(/\s+--\s+/)[0];
   if (!/^cargo(?:\.exe)? test --locked --offline --target-dir \S+ -p [\w.-]+ --lib$/i.test(flags)) return false;
+  // A leased build uses CARGO_BUILD_BUILD_DIR on the cache volume for
+  // *both* commands. Revalidate the exact lane, path and space there.
+  // Falling back based on free space at --target-dir would put all the
+  // intermediates back on the depleted drive. Never redirect artifacts.
+  if (lane) return worker?.session_id === sessionId &&
+    buildLanes([command], worker, target, env, dirname(dir), local)?.includes(lane) === true;
   try {
     const path = join(dir, sessionId + ".json.cargo-cache");
     const info = await lstat(path);

@@ -28,14 +28,12 @@ test("land releases only its worker before returning; repeat and diff do not che
     assert.equal(result.head, git(dir, ["rev-parse", "main"]), JSON.stringify(result));
     assert.equal(existsSync(worker.worktree_path), false, "clean checkout must be gone when land returns");
     const branch = `worker/${worker.id}`;
-    const original = result.landed.at(-1).original;
-    assert.equal(git(dir, ["branch", "--list", branch]), "", JSON.stringify(result.cleanup));
-    assert.equal(git(dir, ["show", original + ":uncommitted.txt"]), "draft");
+    assert.equal(git(dir, ["show", branch + ":uncommitted.txt"]), "draft");
     const again = await call("land_worker", args);
     assert.equal(again.matched_head, result.head, JSON.stringify(again));
     for (const options of [{ max_chars: 4096 }, { file: "uncommitted.txt" }]) {
       const diff = await call("get_worker_diff", { task_id: worker.id, ...options });
-      assert.equal(diff.head, original, JSON.stringify(diff));
+      assert.equal(diff.head, git(dir, ["rev-parse", branch]), JSON.stringify(diff));
       assert.match(options.file ? diff.hunks[0].patch : diff.files.find(file => file.path === "uncommitted.txt").patch, /\+draft/);
     }
     const saved = await call("get_worker", { task_id: worker.id, include: ["result"] });
@@ -44,7 +42,7 @@ test("land releases only its worker before returning; repeat and diff do not che
     assert.ok(existsSync(join(home, "data", "runs", worker.id + ".jsonl")));
     const db = openStore(home);
     const count = db.prepare("SELECT count(*) AS n FROM task_events WHERE task_id=? AND event_type=?");
-    for (const type of ["supervisor.landed", "supervisor.cleanup_removed", "supervisor.branch_removed"]) assert.equal(count.get(worker.id, type).n, 1);
+    for (const type of ["supervisor.landed", "supervisor.cleanup_removed"]) assert.equal(count.get(worker.id, type).n, 1);
     db.close();
     assert(!existsSync(worker.worktree_path));
     assert.equal((await readFile(join(other.worktree_path, "uncommitted.txt"), "utf8")).trim(), "draft");
@@ -88,7 +86,7 @@ for (const manual of [true, false]) {
       const again = await call("land_worker", args);
       assert.equal(again.matched_head, head);
       assert.equal(again.lifecycle_recorded, false);
-      assert.equal(git(dir, ["branch", "--list", branch]), "");
+      assert.equal(git(dir, ["rev-parse", branch]), original);
       const diff = await call("get_worker_diff", { task_id: worker.id, file: "committed.txt" });
       assert.equal(diff.head, original, JSON.stringify(diff));
       assert.match(diff.hunks[0].patch, /^\+reviewed$/m);
@@ -104,13 +102,6 @@ for (const manual of [true, false]) {
       assert.equal(proof.head, head);
       assert.equal(proof.source, manual ? "manual_integration" : "patch_equivalent");
       assert(!existsSync(worker.worktree_path));
-      // A later user-created branch with the old name is not ours to delete.
-      git(dir, ["branch", branch, "HEAD"]);
-      const recreated = git(dir, ["rev-parse", branch]);
-      assert.notEqual(recreated, original);
-      assert.equal((await call("land_worker", args)).matched_head, head);
-      assert.equal(git(dir, ["rev-parse", branch]), recreated);
-      assert.equal((await call("get_worker_diff", { task_id: worker.id, file: "committed.txt" })).head, original);
     });
   });
 }
@@ -227,10 +218,9 @@ test("a legacy worktree without a saved root requires an explicitly managed dire
   });
   await withMcp({ SUPERVISOR_HOME: home, SUPERVISOR_MANAGED_WORKTREES_DIRS: root }, async () => {
     const deadline = Date.now() + 15000;
-    while ((existsSync(worker.worktree_path) || git(dir, ["branch", "--list", "worker/" + worker.id])) && Date.now() < deadline) await delay(50);
+    while (existsSync(worker.worktree_path) && Date.now() < deadline) await delay(50);
     assert(!existsSync(worker.worktree_path));
-    assert.equal(git(dir, ["branch", "--list", "worker/" + worker.id]), "");
-    assert.equal(git(dir, ["show", "main:committed.txt"]), "legacy");
+    assert.equal(git(dir, ["show", `worker/${worker.id}:committed.txt`]), "legacy");
   });
 });
 

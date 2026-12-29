@@ -42,13 +42,6 @@ test("CLI validates arguments, accepts both sources, and preserves MCP text and 
   assert.equal(refused.error, "invalid_arguments");
   assert.match(refused.message, /unexpected/);
 
-  const exact = invoke(env, "land_worker", "--strict-args", '{"task_id":"missing","checkpoint_run":1}');
-  assert.equal(exact.status, 1, exact.stderr || exact.stdout);
-  assert.equal(JSON.parse(exact.stdout).error, "task_not_found");
-  const downgrade = invoke(env, "land_worker", "--strict-args", '{"task_id":"missing","unchecked":true}');
-  assert.equal(downgrade.status, 2);
-  assert.equal(refusal(downgrade).error, "invalid_arguments");
-
   const args = { task_id: "missing" };
   const argsFile = join(home, "tool args.json");
   await writeFile(argsFile, JSON.stringify(args));

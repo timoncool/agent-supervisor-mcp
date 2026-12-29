@@ -2,13 +2,13 @@ import { dbPath, supervisorRoot } from "../infra/paths.js";
 import { runIdFor } from "../infra/store/db.js";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const modulePath = fileURLToPath(import.meta.url);
 const runtime = resolve(dirname(modulePath), "../..");
-const home = join(runtime, "_as");
+const home = join(dirname(runtime), "_as");
 const queueDir = join(home, "queues");
 const wakeModule = join(home, "queue-wake.mjs");
 const manifest = join(runtime, "package.json");
@@ -28,7 +28,7 @@ function physical(path, directory = false) {
 // Pin the physical module pair and database across import and later MCP calls.
 let installation;
 function installed() {
-  if (nativePath(process.env.SUPERVISOR_HOME) !== home ||
+  if (basename(runtime) !== "agent-supervisor-mcp" || nativePath(process.env.SUPERVISOR_HOME) !== home ||
       supervisorRoot !== home || dbPath !== join(home, "data", "supervisor.sqlite") ||
       !physical(runtime, true) || !physical(home, true)) return false;
   const paths = [modulePath, manifest, wakeModule, join(home, "queue-refill.mjs"), dbPath];

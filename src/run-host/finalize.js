@@ -18,6 +18,25 @@ import { projectOutcomeFacts } from "./outcome-facts.js";
 import { queueEventLines } from "./streams.js";
 import { createHash } from "node:crypto";
 import { appendFile } from "node:fs/promises";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import { supervisorRoot } from "../infra/paths.js";
+// Кэш приёмки по дереву и digest команд лежит в data/ под SUPERVISOR_HOME (не в queues/: тот каталог сканирует борда).
+const ACCEPTANCE_CACHE_FILE = join(supervisorRoot, "data", "acceptance-cache.json");
+function acceptanceCacheKey(tree, digest) { return tree + ":" + digest; }
+function acceptanceCacheLoad() {
+  try { return JSON.parse(readFileSync(ACCEPTANCE_CACHE_FILE, "utf8")) || {}; } catch { return {}; }
+}
+function acceptanceCacheRead(cache, key) { return !!(cache && cache[key] && cache[key].passed); }
+function acceptanceCacheWrite(key) {
+  try {
+    const c = acceptanceCacheLoad();
+    c[key] = { passed: true, at: new Date().toISOString() };
+    const tmp = ACCEPTANCE_CACHE_FILE + "." + process.pid + ".tmp";
+    writeFileSync(tmp, JSON.stringify(c, null, 1), "utf8");
+    renameSync(tmp, ACCEPTANCE_CACHE_FILE);
+  } catch { /* кэш необязателен: miss безопасен */ }
+}
 
 function terminalStatus(run, stored, code, signal) {
   const { live } = run;
@@ -166,13 +185,18 @@ async function runAcceptanceChecks(run, acceptance, batchTask, batchTree, gate) 
   acceptanceRuns.set(record.id, control);
   // A fresh MCP has no in-memory acceptance handle. Consume its durable
   // cancellation marker while a command runs, then stop subsequent checks.
+  let cancelCheckBusy = false;
   const cancellationWatch = setInterval(async () => {
-    const current = await getTask(record.id).catch(() => null);
-    if (current?.cancel_requested_at) {
-      control.cancelled = true;
-      control.kill?.();
-    }
-  }, 100);
+    if (cancelCheckBusy) return; // не допускаем наложения тиков async-интервала
+    cancelCheckBusy = true;
+    try {
+      const current = await getTask(record.id).catch(() => null);
+      if (current?.cancel_requested_at) {
+        control.cancelled = true;
+        control.kill?.();
+      }
+    } finally { cancelCheckBusy = false; }
+  }, 1000);
   try {
     let review;
     if (gate) {
@@ -222,11 +246,25 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
     acceptance_results: { status: "running", passed: null, run: live.run_count, supervisor_pid: process.pid,
       started_at: finishedAt, ...(gate ? { review_request: gate.request } : {}) }
   });
-  const results = await runAcceptanceChecks(run, acceptance, eligible ? next : undefined, before, gate);
-  // A group preflight can start review, not stand in for the solo tree.
-  if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
+  const accDigest = commandDigest({ ...next, acceptance });
+  const accCacheKey = before ? acceptanceCacheKey(before, accDigest) : null;
+  const simpleChecks = Array.isArray(acceptance) && acceptance.every(c => typeof c === "string");
+  const cacheAllowed = eligible && !gate && simpleChecks && !!accCacheKey;
+  let results;
+  if (cacheAllowed && acceptanceCacheRead(acceptanceCacheLoad(), accCacheKey)) {
+    results = { status: "passed", passed: true, run: live.run_count, started_at: finishedAt, finished_at: new Date().toISOString(),
+      checks: (Array.isArray(acceptance) ? acceptance : []).map(c => ({ command: typeof c === "string" ? c : (c && c.command) || JSON.stringify(c),
+        exit_code: 0, passed: true, cached: true, output_tail: "(acceptance cache hit)" })) };
     results.tested_tree = before;
-    results.commands_sha256 = commandDigest({ ...next, acceptance });
+    results.commands_sha256 = accDigest;
+  } else {
+    results = await runAcceptanceChecks(run, acceptance, eligible ? next : undefined, before, gate);
+    // A group preflight can start review, not stand in for the solo tree.
+    if (results.passed && !results.cargo_batch && before && before === acceptanceTree(next)) {
+      results.tested_tree = before;
+      results.commands_sha256 = accDigest;
+      if (cacheAllowed) acceptanceCacheWrite(accCacheKey);
+    }
   }
   acceptanceRuns.delete(record.id);
   const event = { type: "supervisor.acceptance", ...results };
@@ -237,7 +275,7 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
     ...next,
     acceptance_results: results,
     current_action: results.pre_review?.verdict === "issues" ? "Review found defects; build not started"
-      : results.status === "passed"
+      : results.status === "passed" && next.status !== "failed"
       ? "Completed, acceptance passed"
       : results.status === "failed"
         ? `Acceptance failed: ${failingCheckLabel(failing, results)}`

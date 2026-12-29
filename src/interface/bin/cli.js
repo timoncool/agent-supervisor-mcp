@@ -2,7 +2,9 @@
 import "../../app/compose.js";
 import { readFile } from "node:fs/promises";
 import { STOP_GRACE_MS } from "../../app/side-chat.js";
-import { replayQueueLandings } from "../../app/queue-land-event.js";
+import { existsSync } from "node:fs";
+const { replayQueueLandings } = await import(existsSync(new URL("../../../../_as/queue-wake-cli-d373796.mjs",import.meta.url))
+  ? "../../app/queue-land-event-cli-d373796.js" : "../../app/queue-land-event.js");
 import { TOOLS, OPTIONAL_TOOLS } from "../mcp/tools/index.js";
 
 const tools = [...TOOLS, ...OPTIONAL_TOOLS];

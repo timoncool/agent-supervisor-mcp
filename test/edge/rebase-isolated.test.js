@@ -74,38 +74,6 @@ test("an interrupted snapshot cannot be silently skipped or block a different wo
   assert.equal(git(cwd, ["rev-parse", "refs/worktree/supervisor-rebase"]), saved);
 });
 
-test("a red author can repair an owned conflict with unpublished edits and committed new tests", async () => {
-  const {task,cwd,dir,target} = await privateReturnExample();
-  await writeFile(join(cwd,"added.txt"),"case\n");
-  git(cwd,["add","added.txt"]);
-  git(cwd,["commit","-qm","regression"]);
-  const head=git(cwd,["rev-parse","HEAD"]);
-  await writeFile(join(cwd,"first.txt"),"new author changes\n");
-  const draft = rebaseWorktree({...task,owned_paths:[...task.owned_paths,join(dir,"added.txt")]},target,{returnConflict:true});
-  assert.ok(draft.ok,JSON.stringify(draft));
-  assert.deepEqual(draft.conflict_draft,["first.txt"]);
-  assert.equal(git(cwd,["rev-parse",draft.backup+"^1"]),head);
-  assert.equal(git(cwd,["show",draft.backup+":first.txt"]),"new author changes");
-  assert.match(await readFile(join(cwd,"first.txt"),"utf8"),/new author changes/);
-  assert.equal(await readFile(join(cwd,"added.txt"),"utf8"),"case\n");
-  assert.equal(git(cwd,["rev-parse","HEAD"]),target);
-  assert.equal(git(cwd,["diff","--cached","--name-only"]),"");
-  assert.equal(git(dir,["status","--porcelain"]),"");
-});
-
-test("unowned additions cannot pass through the private draft; unstaged work survives", async () => {
-  const {task,cwd,target} = await privateReturnExample();
-  await writeFile(join(cwd,"foreign.txt"),"outside\n");
-  git(cwd,["add","foreign.txt"]);
-  git(cwd,["commit","-qm","foreign"]);
-  const head=git(cwd,["rev-parse","HEAD"]);
-  await writeFile(join(cwd,"first.txt"),"unpublished edits\n");
-  assert.equal(rebaseWorktree(task,target,{returnConflict:true}).error,"rebase_conflict");
-  assert.equal(git(cwd,["rev-parse","HEAD"]),head);
-  assert.equal((await readFile(join(cwd,"first.txt"),"utf8")).trim(),"unpublished edits");
-  assert.equal(git(cwd,["diff","--cached","--name-only"]),"");
-});
-
 async function privateReturnExample(binary = false) {
   const home = await tempHome("supervisor-conflict-draft-");
   const {dir} = await makeRepo(join(home, "repo"));

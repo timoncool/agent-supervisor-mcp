@@ -105,13 +105,9 @@ test("land_worker can land an unlanded follow-up chain root first", async () => 
       [parent, parentOriginal, parentTarget, "parent"],
       [child, childOriginal, childTarget, "child"]
     ]) {
-      assert.equal(git(dir, ["branch", "--list", "worker/" + worker.id]), "");
-      const diff = await call("get_worker_diff", { task_id: worker.id, max_chars: 4096 });
-      assert.equal(diff.head, original, JSON.stringify(diff));
-      assert.equal(git(dir, ["show", `${original}:${name}.txt`]), name);
-      if (original !== target) {
-        assert.equal(git(dir, ["rev-parse", `refs/supervisor/checkpoints/${worker.id}/1`]), original);
-      }
+      const ref = `refs/heads/worker/${worker.id}`;
+      assert.equal(git(dir, ["rev-parse", ref]), original);
+      assert.equal(git(dir, ["show", `${ref}:${name}.txt`]), name);
       const saved = await call("get_worker", { task_id: worker.id, include: ["result"] });
       assert.equal(saved.landed.head, target);
       const events = receipts.all(worker.id);

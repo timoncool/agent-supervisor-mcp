@@ -129,7 +129,6 @@ test("commit_message commits a workspace-write worker's edits as one commit on i
   const before = git(repo, ["rev-parse", "HEAD"]);
   await waitForRunHostExit(home, idle.id);
   const branch = `refs/heads/worker/${idle.id}`;
-  let original;
   await withMcp({ SUPERVISOR_HOME: home }, async ({ call }) => {
     const result = await call("land_worker", { task_id: idle.id, commit_message: "step 4: add left.txt" });
     assert.equal(result.error, undefined, JSON.stringify(result).slice(0, 300));
@@ -138,13 +137,12 @@ test("commit_message commits a workspace-write worker's edits as one commit on i
     assert.equal(result.landed[0].original, result.committed_for_worker);
     assert.deepEqual(result.uncommitted, []);
     assert.equal(existsSync(idle.worktree_path), false, JSON.stringify(result));
-    original = result.committed_for_worker;
-    assert.equal(git(repo, ["for-each-ref", "--format=%(objectname)", branch]), "");
+    assert.equal(git(repo, ["rev-parse", branch]), result.committed_for_worker);
   });
   assert.equal(git(repo, ["rev-list", "--count", `${before}..HEAD`]), "1");
   assert.equal(git(repo, ["show", "HEAD:left.txt"]), "left behind");
-  assert.equal(git(repo, ["log", "-1", "--format=%s", original]), "step 4: add left.txt");
-  assert.equal(git(repo, ["rev-parse", `${original}:left.txt`]), git(repo, ["rev-parse", "HEAD:left.txt"]));
+  assert.equal(git(repo, ["log", "-1", "--format=%s", branch]), "step 4: add left.txt", "the commit sits on the worker's branch");
+  assert.equal(git(repo, ["rev-parse", `${branch}:left.txt`]), git(repo, ["rev-parse", "HEAD:left.txt"]));
   assert.equal(existsSync(idle.worktree_path), false);
 });
 

@@ -63,7 +63,7 @@ export function notifyOptIn(dir, names, id, io) {
 async function installation(t) {
   const root = realpathSync.native(await tempHome("queue-land-"));
   const runtime = join(root, "agent-supervisor-mcp");
-  const home = join(runtime, "_as");
+  const home = join(root, "_as");
   const dir = join(home, "queues");
   const wake = join(home, "queue-wake.mjs");
   const { dir: repo } = await makeRepo(join(root, "repo"));

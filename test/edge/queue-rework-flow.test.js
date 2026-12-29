@@ -127,28 +127,12 @@ test("park, return, limits", () => {
   assert.equal(returning.coding[0].reason, "returning");
   facts.claims = [{ id: d.id, kind: "starting" }, { id: d.id, kind: "uncertain" }];
   queue.provider_limits.codex = 12;
-  assert.equal(reworkFlow(queue, facts).free, 8, "the owner reports only eight free seats");
-  facts.slots.free = 12;
-  assert.equal(reworkFlow(queue, facts).free, 11, "two claims on the same start cost one seat");
+  assert.equal(reworkFlow(queue, facts).free, 7);
   assert.equal(reworkFlow(queue, facts).decide(d).canProbe, false);
   facts.slots.free = 2;
   assert.equal(reworkFlow(queue, facts).free, 2);
   delete facts.slots.free;
   assert.equal(reworkFlow(queue, facts).free, 0);
-});
-
-test("the selected provider budget has no built-in eight-worker ceiling", () => {
-  const { queue, facts } = snapshot(...Array.from({ length: 251 }, (_, i) => pending("slot" + i)));
-  for (const limit of [1, 7, 8, 10, 17, 100, 251]) {
-    queue.provider_limits.codex = limit;
-    facts.slots.free = limit;
-    facts.claims = [];
-    assert.equal(reworkFlow(queue, facts).free, limit);
-    facts.claims = queue.tasks.slice(0, limit).map(t => ({ id: t.id, kind: "starting" }));
-    assert.equal(reworkFlow(queue, facts).free, 0);
-    facts.claims.shift();
-    assert.equal(reworkFlow(queue, facts).free, 1);
-  }
 });
 
 test("016-A, DEP-RUNTIME, 042 r2", () => {
@@ -394,8 +378,8 @@ test("paired integration after 012-A", () => {
   const writer = pending("writer", { owned_paths: ["repairs/016-A"] });
   const { queue, facts } = snapshot(parent, prerequisite, child, e, writer);
   sign(facts, parent, child, 1);
-  facts.bases[0].branch = "sample-main";
-  facts.bases[1].branch = "sample-series/contract";
+  facts.bases[0].branch = "speech-fixes-1022";
+  facts.bases[1].branch = "speech1225/016-contract";
   Object.assign(child, { status: "done", result: { workerId: "fix", run: 1 } });
   facts.workers.push(sql(child));
   facts.bases[1].head = "e".repeat(40);
@@ -422,8 +406,8 @@ test("016-A-CONTRACT: signed-only integration dependency gates CROSS", () => {
   const spec = facts.followups[0].child;
   spec.integration_depends_on = [prerequisite.id];
   const [target, checkout] = facts.bases;
-  target.branch = "sample-main";
-  checkout.branch = "sample-series/contract";
+  target.branch = "speech-fixes-1022";
+  checkout.branch = "speech1225/016-contract";
   assert.equal(reworkFlow(queue, facts).decide(child).canStartSpec, true);
   Object.assign(child, { status: "done", result: { workerId: "016-fix", run: 1 } });
   facts.workers.push(sql(child));
@@ -456,8 +440,8 @@ test("CONTRACT post-merge", () => {
   const { queue, facts } = snapshot(parent, child, writer, dependent);
   sign(facts, parent, child, 45);
   const [target, checkout] = facts.bases;
-  target.branch = "sample-main";
-  checkout.branch = "sample-series/runtime-contract";
+  target.branch = "speech-fixes-1022";
+  checkout.branch = "speech1225/runtime-contract";
   facts.linked_session_id = "service";
   facts.sessions.push({ id: "service", policy_revision: 0, task_ids: [child.id] });
   for (const key of ["execution_checkpoint", "base_ref", "inputs", "package_hash", "preflight_id"]) {

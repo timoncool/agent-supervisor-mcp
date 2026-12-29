@@ -82,7 +82,9 @@ async function executeCheck({ command, target, cwd, options, control, checkEnv, 
       return { command, cancelled: true, exit_code: null };
     }
   }
-  const incremental = localRoots && await incrementalHostTest({ target, sessionId: context.sessionId, command, env: checkEnv });
+  const incremental = localRoots && await incrementalHostTest({
+    target, sessionId: context.sessionId, command, env: checkEnv, lane, worker: options.sharedWorker
+  });
   if (localRoots && control.isCancelled?.()) {
     return { command, cancelled: true, exit_code: null };
   }
