@@ -15,6 +15,22 @@ const next = { command: "cargo check --target-dir f:/JOBS" };
 const other = "cargo test --target-dir G:/other";
 const checks = [first, next, other, "git diff --check", first];
 
+test("nextest uses the same host lease and refresh as cargo test without widening worker access", async () => {
+  const cmd = "cargo nextest run --locked --offline --target-dir F:/jobs -p x --lib verify";
+  const legacy = { ...worker, guard_policy: { writableRoots: [] } };
+  for (const [w, context] of [[worker, {}], [legacy, {hostCargoTarget:"F:/jobs"}]]) {
+    const events = [];
+    for (const {wait,target} of hostChecks([cmd,first], w, {}, "win32", key => {
+      events.push(key); return () => events.push("released");
+    }, context)) {
+      await wait;
+      assert.equal(target, "f:\\jobs");
+    }
+    assert.deepEqual(events, ["f:\\jobs","released"]);
+  }
+  assert.deepEqual(legacy.guard_policy.writableRoots, []);
+});
+
 test("host gates just consecutive registered checks, leaving every original command in order", async () => {
   const log = [];
   const take = key => { log.push("take " + key); return () => log.push("release " + key); };

@@ -108,7 +108,7 @@ export function buildGuardPreamble({ sandbox, ownedPaths = [], allowedCommands =
 export function sharedCargoTarget(check, worker) {
   if (!worker?.session_id || worker.workspace_kind !== "git_worktree" || worker.sandbox !== "workspace-write") return;
   const cmd = typeof check === "string" ? check : check?.command;
-  const target = /^cargo(?:\.exe)?\s+(?:test|check|build|clippy)\s+(?:[^\s;&|<>]+\s+)*?--target-dir\s+([A-Za-z]:[\\/][^\s;&|<>]+)(?:\s|$)/i.exec(cmd?.trim())?.[1];
+  const target = /^cargo(?:\.exe)?\s+(?:test|check|build|clippy|nextest\s+run)\s+(?:[^\s;&|<>]+\s+)*?--target-dir\s+([A-Za-z]:[\\/][^\s;&|<>]+)(?:\s|$)/i.exec(cmd?.trim())?.[1];
   const key = target?.replaceAll("/", "\\").toLowerCase();
   if (key && worker.guard_policy?.writableRoots?.some(root => root.replaceAll("/", "\\").toLowerCase() === key)) return key;
 }
