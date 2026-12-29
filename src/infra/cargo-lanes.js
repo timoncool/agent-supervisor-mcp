@@ -8,6 +8,12 @@ import { supervisorRoot } from "./paths.js";
 import { sharedCargoTarget } from "../domain/prompt.js";
 
 export const libraryTest = /^(cargo(?:\.exe)? test --locked --offline --target-dir [A-Za-z]:[\\/][\w.\\/-]+ -p [\w.-]+ --lib)(?: --(?: (?:[\w:.]+|--nocapture|--exact|--ignored|--test-threads=[1-9]\d*))+)?$/;
+// Only compilation can be shared. Never turn nextest filters into cargo test filters.
+export function prepareHead(command) {
+  if (typeof command !== "string") return;
+  const next = /^(cargo(?:\.exe)?) nextest run (--locked --offline --target-dir [A-Za-z]:[\\/][\w.\\/-]+ -p [\w.-]+ --lib)(?: [\w:.]+)*$/.exec(command);
+  return next ? next[1] + " test " + next[2] : libraryTest.exec(command)?.[1];
+}
 const overridden = env => Object.keys(env).some(key =>
   /^CARGO_(?:BUILD_BUILD_DIR|(?:BUILD_)?INCREMENTAL|PROFILE_(?:TEST|DEV)_INCREMENTAL)$/i.test(key));
 
@@ -16,7 +22,7 @@ export function buildLanes(commands, worker, target, env = process.env, root = s
   if (!target || !local || !isAbsolute(local) || !/^[\w-][\w.-]*$/.test(session ?? "") ||
       session.endsWith(".") || overridden(env)) return;
   const checked = commands.filter(c => sharedCargoTarget(c, worker) === target);
-  if (!checked.length || checked.some(c => typeof c !== "string" || !libraryTest.test(c))) return;
+  if (!checked.length || checked.some(c => !prepareHead(c))) return;
   try {
     const file = join(root, "queues", session + ".json.cargo-cache");
     const info = lstatSync(file);
@@ -42,7 +48,7 @@ export function buildLanes(commands, worker, target, env = process.env, root = s
 }
 
 export async function runPrepared(command, lane, env, refreshed, execute, cancelled) {
-  const head = libraryTest.exec(command)?.[1];
+  const head = prepareHead(command);
   if (!head || !lane) return execute(command, env);
   const vars = { ...env, CARGO_BUILD_BUILD_DIR: join(lane, "intermediate").replaceAll("\\", "/") };
   let warm;

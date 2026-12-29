@@ -7,6 +7,23 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { hostChecks } from "../../src/app/acceptance.js";
 import { takeCargoTurn } from "../../src/infra/cargo-turn.js";
+import { prepareHead, runPrepared } from "../../src/infra/cargo-lanes.js";
+
+test("private preparation never replaces nextest or consumes its filters", async () => {
+  const opts = "--locked --offline --target-dir F:/target/jobs -p speech-server --lib";
+  const cmd = "cargo nextest run " + opts + " verify29_cast foo::bar";
+  assert.equal(prepareHead(cmd), "cargo test " + opts);
+  assert.equal(prepareHead(cmd + " --no-tests=pass"), undefined);
+  assert.equal(prepareHead(cmd + " && echo ok"), undefined);
+  const calls = [];
+  const result = await runPrepared(cmd, "C:/lane-1", {}, new Map(), async line => {
+    calls.push(line);
+    return { exit_code: line === cmd ? 1 : 0, duration_ms: 1 };
+  }, () => false);
+  assert.match(calls[0], /^cargo test .* --no-run$/);
+  assert.deepEqual(calls.slice(1), [cmd]);
+  assert.equal(result.exit_code, 1);
+});
 
 const worker = { session_id: "w", workspace_kind: "git_worktree", sandbox: "workspace-write",
   guard_policy: { writableRoots: ["F:\\jobs", "G:\\other"] } };
