@@ -203,7 +203,7 @@ export function readQueuesOverview() {
         file,
         mtime,
         updated_at: new Date(mtime).toISOString(),
-        lead_limit: Number.isInteger(queue.maxAwaitingLead) ? queue.maxAwaitingLead : null,
+        lead_limit: Number.isInteger(queue.maxAwaitingLead) && !(existsSync(path + ".autodispatch.pid") && !existsSync(path + ".dispatcher.lock") && dispatcherState(path) === true) ? queue.maxAwaitingLead : null,
         dispatcher: queue.maxAwaitingLead != null || existsSync(path + ".automation") ? dispatcherState(path) : null,
         tasks: queue.tasks.map(queueTaskRow)
       });

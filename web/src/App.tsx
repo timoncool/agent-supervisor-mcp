@@ -8,7 +8,8 @@ import { SessionBoard } from "./components/SessionBoard";
 import { HoverProvider } from "./components/HoverCard";
 import { Resizer, readDrawerWidth } from "./components/Resizer";
 import { common } from "./i18n/common";
-import { useT } from "./lib/i18n";
+import { currentLang, useT } from "./lib/i18n";
+import { SidebarSimple } from "@phosphor-icons/react";
 
 // Keep the AI chat client, Markdown parser and statistics off the board's
 // initial download. These module identities must survive route changes.
@@ -41,6 +42,10 @@ export function App() {
   const isWide = useMediaQuery("(min-width: 1120px)", { noSsr: true });
   const [route, setRoute] = useState(readHash);
   const [railOpen, setRailOpen] = useState(false);
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem("csv.railCollapsed") === "1"; } catch { return false; }
+  });
+  const railTitle = {ru:["Свернуть панель сессий","Показать панель сессий"],en:["Collapse sessions","Show sessions"],zh:["折叠会话","显示会话"]}[currentLang()][Number(compact)];
   const boardRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const drawerRef = useRef<HTMLDivElement>(null);
@@ -144,10 +149,18 @@ export function App() {
     <HoverProvider>
     <div
       ref={boardRef}
-      className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[280px_minmax(0,1fr)_auto_var(--drawer)] md:grid-rows-none"
-      style={{ ["--drawer" as string]: isWide && drawerOpen ? `min(${Math.round(drawerWidth * 10000) / 100}%, calc(100vw - 280px - 360px))` : "0px" }}
+      className="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[var(--rail)_minmax(0,1fr)_auto_var(--drawer)] md:grid-rows-none"
+      style={{ ["--rail" as string]: compact ? "44px" : "280px", ["--drawer" as string]: isWide && drawerOpen ? `min(${Math.round(drawerWidth * 10000) / 100}%, calc(100vw - var(--rail) - 360px))` : "0px" }}
     >
-      {isDesktop ? rail : (
+      {isDesktop ? <div className="relative min-h-0 bg-bg-2">
+        <button type="button" aria-label={railTitle} title={railTitle} aria-expanded={!compact}
+          className="absolute top-4 right-1 z-10 grid size-9 cursor-pointer place-items-center rounded-lg text-label-2 hover:bg-bg-3 hover:text-label focus-visible:outline-blue"
+          onClick={() => {
+            setCompact(!compact);
+            try { localStorage.setItem("csv.railCollapsed", compact ? "0" : "1"); } catch { /* private window */ }
+          }}><SidebarSimple size={21} weight={compact ? "regular" : "duotone"}/></button>
+        <div className="h-full" hidden={compact}>{rail}</div>
+      </div> : (
         <RailDrawer open={railOpen} onOpenChange={setRailOpen} inert={phoneWorker}>
           {rail}
         </RailDrawer>
