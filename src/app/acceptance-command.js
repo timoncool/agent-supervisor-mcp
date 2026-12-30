@@ -111,6 +111,12 @@ export function acceptanceScript(command, platform = process.platform) {
   // MSYS turns /b into a drive and Bash consumes unquoted backslashes.
   // Only adapt a literal binary comparison, never shell expressions.
   if (platform === "win32") {
+    // Preserve the drive and separators of a literal Windows batch launcher.
+    // Never reinterpret shell arguments, expansions or command chains.
+    const batch = /^cmd(?:\.exe)? \/c ([a-z]:\\(?:[\w.-]+\\)*[\w.-]+\.(?:bat|cmd))$/i.exec(command);
+    if (batch && batch[0] === command && !batch[1].split("\\").includes("..")) {
+      return "MSYS2_ARG_CONV_EXCL='*' cmd.exe /d /c '" + batch[1] + "'";
+    }
     const fc = /^fc\.exe \/b ((?:[a-z]:[\\/])?[\w.-]+(?:[\\/][\w.-]+)*) ((?:[a-z]:[\\/])?[\w.-]+(?:[\\/][\w.-]+)*)$/i.exec(command);
     if (fc && fc[0] === command && !fc.slice(1).some(p => p.split(/[\\/]/).includes(".."))) {
       return `MSYS2_ARG_CONV_EXCL='*' fc.exe /b '${fc[1]}' '${fc[2]}'`;
