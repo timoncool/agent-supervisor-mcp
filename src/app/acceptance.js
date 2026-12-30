@@ -23,7 +23,7 @@ import { uiGroups, runUiGroups } from "./ui-checks.js";
 import { sharedCargoTarget } from "../domain/prompt.js";
 import { takeCargoTurn } from "../infra/cargo-turn.js";
 import { withCargoSeat } from "../infra/cargo-seat.js";
-import { buildLanes, runPrepared } from "../infra/cargo-lanes.js";
+import { buildLanes, privateLibTarget, runPrepared } from "../infra/cargo-lanes.js";
 import { npmReplicaNeeded, withReplica } from "../infra/npm-replica.js";
 import { incrementalHostTest, refreshSharedCargo } from "../infra/cargo-freshness.js";
 
@@ -94,7 +94,7 @@ async function executeCheck({ command, target, cwd, options, control, checkEnv, 
     refreshed, (line, vars) => runOne(line, {
       cwd: dir, env: vars, timeoutMs,
       onSpawn: kill => { control.kill = kill; }
-    }), () => control.isCancelled?.());
+    }), () => control.isCancelled?.(), privateLibTarget(context.sessionId, target, activeLane));
   let result;
   try {
     result = incremental

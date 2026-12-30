@@ -20,7 +20,7 @@ const { upsertTask } = await import("../../src/infra/store/tasks.js");
 const { openDb } = await import("../../src/infra/store/db.js");
 after(() => {
   if (existsSync(join(home,"data","supervisor.sqlite"))) openDb().close();
-  rmSync(home, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 const sample = { id: "id", session_id: "session", run_count: 1, base_commit: "a".repeat(40),
@@ -80,7 +80,8 @@ test("bisect only the failing subset, keep the original singletons and abort on 
 
 const cargo = findBinaryPath("cargo");
 test("four real workers, one compilation per clean group, failing marker isolated, every tail still checked",
-  { skip: !cargo || process.platform !== "win32", timeout: 100000 }, async () => {
+  // Four real rounds with both shared and isolated targets; command timeouts stay unchanged.
+  { skip: !cargo || process.platform !== "win32", timeout: 4 * 60000 }, async () => {
     const root = join(home, "main"), target = join(home,"jobs"), key = target.toLowerCase();
     const env = { ...process.env };
     for (const k in env) if (/^CARGO_(?:(?:BUILD_)?INCREMENTAL|PROFILE_(?:TEST|DEV)_INCREMENTAL)$/i.test(k)) delete env[k];
@@ -109,6 +110,15 @@ test("four real workers, one compilation per clean group, failing marker isolate
     });
     const mixedTask = tasks[0];
     const baseTree = runGit(root, ["rev-parse", "HEAD^{tree}"]);
+    const { blockedDelivery } = await import("../../src/run-host/empty-delivery.js");
+    const delivery = { ...mixedTask, changed_files: [], last_message: "Blocked: missing API" };
+    assert.equal(blockedDelivery(delivery, baseTree), false);
+    writeFileSync(join(home,"queues","session.json.cargo-cache"),
+      JSON.stringify({target: key, reserveBytes: 1, rejectBlockedDelivery: true}));
+    assert.equal(blockedDelivery(delivery, baseTree), true);
+    assert.equal(blockedDelivery(delivery, acceptanceTree(delivery)), false);
+    assert.equal(blockedDelivery({...delivery,last_message:"Verified"}, baseTree), false);
+    assert.equal(blockedDelivery({...delivery,changed_files:["file"]}, baseTree), false);
     assert.equal(await batchSources(mixedTask, baseTree), undefined);
     const mixedFile = join(mixedTask.cwd, "Cargo.lock");
     const original = readFileSync(mixedFile);
@@ -192,6 +202,19 @@ test("four real workers, one compilation per clean group, failing marker isolate
       }
       assert.match(results[0].checks[0].output_tail,/marker_red .*ok/);
       assert.match(results[1].checks[0].output_tail,/marker_yellow .*FAILED/);
+      writeFileSync(join(home,"queues","session.json.cargo-cache"),
+        JSON.stringify({target: key, reserveBytes:1, buildLanes:[1,2], privateLibTarget:true}));
+      const single = await Promise.all([tasks[0], tasks[3]].map(t =>
+        runAcceptance(t.acceptance, { sharedWorker:t, cwd:t.cwd, run:4, taskId:t.id, env, control:{} })));
+      assert.deepEqual(single.map(r=>r.passed), [true,false]);
+      assert.deepEqual(single.map(r=>r.checks[0].cargo_lane).sort(), [1,2]);
+      for (const [i,r] of single.entries()) {
+        const check = r.checks[0];
+        assert.equal(check.command, tasks[i === 0 ? 0 : 3].acceptance[0]);
+        assert.equal(check.cargo_prepare_ms, 0);
+        assert.ok(check.cargo_private_target.endsWith("/lane-" + check.cargo_lane + "/prepare"));
+        assert.match(check.output_tail, i ? /marker_yellow .*FAILED/ : /marker_red .*ok/);
+      }
     } finally {
       if (oldLocal == null) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = oldLocal;
     }

@@ -211,6 +211,12 @@ GUI clients (Claude Desktop, Cursor, Windsurf) are not automatic registration ta
 
 ## Windows
 
+In `queues/<session>.json.cargo-cache`, `privateLibTarget: true` opts into one invocation per eligible locked, offline Cargo or nextest library check. Only a leased, validated `buildLanes` directory with adequate free space qualifies. Do not enable it if later steps consume artifacts from the shared target. The declared command remains in `command`; `cargo_executed_command`, `cargo_private_target` and `cargo_lane` identify execution. Test filters and exit codes are preserved. Other commands keep their original target.
+
+In the same session policy, `rejectBlockedDelivery: true` rejects an explicitly blocked submission before building only with an empty change list and a Git tree identical to its base. `blocked_no_changes` is a failure, not a test pass. Follow-ups, verifiers without owned paths and required review gates keep their normal path.
+
+The Git Bash transport quotes literal absolute Windows batch paths in `cmd /c` calls without arguments. Automatic landing releases the checkout before returning; the cleanup service can retire the verified branch after the first 30 seconds. Use the recorded commit for durable evidence.
+
 - The npm-installed CLI is `codex.cmd`, which Node refuses to spawn directly. The runner steps over it to `node_modules/@openai/codex/bin/codex.js` and runs that with `node`; no `shell: true`, which would leave only the shell killable on cancel.
 - Cross-process cancel uses `taskkill /PID <pid> /T /F` for the whole tree, after confirming that pid runs codex.
 - Besides `PATH`, `%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\Volta\bin` and `%ProgramFiles%\nodejs` are probed.

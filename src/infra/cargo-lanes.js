@@ -1,5 +1,5 @@
 // Cargo serializes a shared artifact directory even with distinct
-// build.build-dir values. Do the expensive *compilation only* with two
+// build.build-dir values. By default do *compilation only* with two
 // private directories, then run the unmodified check against its declared
 // target with the same intermediates. A warm-up can never pass a test.
 import { lstatSync, readFileSync, realpathSync, statfsSync } from "node:fs";
@@ -47,10 +47,32 @@ export function buildLanes(commands, worker, target, env = process.env, root = s
   } catch { return; }
 }
 
-export async function runPrepared(command, lane, env, refreshed, execute, cancelled) {
+// Called only after incrementalHostTest revalidated this exact private lane.
+// No user-specified path is accepted. Never redirect arbitrary builds.
+export function privateLibTarget(session, target, lane, root = supervisorRoot) {
+  if (!lane || !/^[\w-][\w.-]*$/.test(session ?? "")) return false;
+  try {
+    const file = join(root, "queues", session + ".json.cargo-cache");
+    const info = lstatSync(file);
+    if (!info.isFile() || info.size > 4096) return false;
+    const policy = JSON.parse(readFileSync(file, "utf8"));
+    return policy.privateLibTarget === true && policy.target === target &&
+      Array.isArray(policy.buildLanes) && policy.buildLanes.some(n =>
+        Number.isSafeInteger(n) && n > 0 && lane === join(process.env.LOCALAPPDATA, "AgentSupervisor", "cargo-cache", session, "lane-" + n));
+  } catch { return false; }
+}
+
+export async function runPrepared(command, lane, env, refreshed, execute, cancelled, privateTarget = false) {
   const head = prepareHead(command);
   if (!head || !lane) return execute(command, env);
   const vars = { ...env, CARGO_BUILD_BUILD_DIR: join(lane, "intermediate").replaceAll("\\", "/") };
+  if (privateTarget) {
+    const actual = command.replace(/--target-dir \S+ /, '--target-dir "$SUPERVISOR_CARGO_PREPARE" ');
+    const dir = join(lane, "prepare").replaceAll("\\", "/");
+    const result = await execute(actual, { ...vars, SUPERVISOR_CARGO_PREPARE: dir });
+    return { ...result, command, cargo_executed_command: actual, cargo_private_target: dir,
+      cargo_lane: Number(lane.slice(lane.lastIndexOf("-") + 1)), cargo_prepare_ms: 0 };
+  }
   let warm;
   const key = lane + "\0" + head;
   if (!refreshed.has(key)) {

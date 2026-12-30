@@ -153,6 +153,10 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 
 ## Configuration
 
+Windows CI: set `privateLibTarget: true` in a provisioned session Cargo cache policy to run eligible library tests directly on leased lanes. See [Windows](docs/reference.en.md#windows) for constraints and receipts.
+
+In the same session policy, `rejectBlockedDelivery: true` rejects an explicitly blocked submission before building only with an empty change list and a Git tree identical to its base. `blocked_no_changes` is a failure, not a test pass. Follow-ups, verifiers without owned paths and required review gates keep their normal path.
+
 | Variable | What it does |
 |---|---|
 | `SUPERVISOR_HOME` | where the state, logs and worktrees live (default: `~/.agent-supervisor`) |

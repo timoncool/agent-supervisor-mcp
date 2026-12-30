@@ -25,6 +25,25 @@ test("private preparation never replaces nextest or consumes its filters", async
   assert.equal(result.exit_code, 1);
 });
 
+test("opted-in library tests run once on the exclusive lane with exact filters and diagnostics", async () => {
+  const opts = "--locked --offline --target-dir F:/target/jobs -p sample --lib";
+  for (const cmd of ["cargo nextest run " + opts + " one two", "cargo test " + opts + " -- x --exact"]) {
+    const calls = [];
+    const r = await runPrepared(cmd, "C:/cache space/lane-3", {}, new Map(), async (line, env) => {
+      calls.push(line);
+      assert.equal(env.SUPERVISOR_CARGO_PREPARE, "C:/cache space/lane-3/prepare");
+      assert.equal(env.CARGO_BUILD_BUILD_DIR, "C:/cache space/lane-3/intermediate");
+      return { command: line, exit_code: 101, duration_ms: 11, cargo_tests_passed: 0 };
+    }, () => false, true);
+    assert.deepEqual(calls, [cmd.replace("F:/target/jobs", '"$SUPERVISOR_CARGO_PREPARE"')]);
+    assert.equal(r.command, cmd);
+    assert.equal(r.cargo_executed_command, calls[0]);
+    assert.equal(r.exit_code, 101);
+    assert.equal(r.cargo_tests_passed, 0);
+    assert.equal(r.cargo_lane, 3);
+  }
+});
+
 const worker = { session_id: "w", workspace_kind: "git_worktree", sandbox: "workspace-write",
   guard_policy: { writableRoots: ["F:\\jobs", "G:\\other"] } };
 const first = "cargo test --locked --offline --target-dir F:/jobs -p x";

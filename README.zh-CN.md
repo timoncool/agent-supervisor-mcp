@@ -140,6 +140,10 @@ subagent 自己也能开 worktree，所以文件隔离不算差别。差别在�
 
 ## 配置和状态
 
+Windows 上可在会话 Cargo 缓存策略中设置 `privateLibTarget: true`，在已配置的独占通道中直接运行兼容的库测试。详见 [Windows](docs/reference.md#windows)。
+
+同一会话策略中的 `rejectBlockedDelivery: true` 仅在执行者明确报告受阻、变更列表为空且 Git 树与基线相同时提前拒绝构建。`blocked_no_changes` 是失败，不算测试通过。后续任务、无输出路径的验证及必需的评审仍走原流程。
+
 状态都在 `~/.agent-supervisor`（从 codex-supervisor-mcp 升上来、已有 `~/.codex-supervisor` 的机器继续用旧目录）：`data/supervisor.sqlite` 是台账，`data/runs/<taskId>.jsonl` 是 Codex 的原始输出，`worktrees/<taskId>/` 是各路的工作区。
 
 | 变量 | 默认 | 作用 |

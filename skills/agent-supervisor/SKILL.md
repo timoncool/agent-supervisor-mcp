@@ -5,6 +5,10 @@ description: Codex System и Agent Supervisor. По явной просьбе «
 
 ## Codex System · Astra 6.3 · 20.12.2026
 
+Windows: при `privateLibTarget: true` сверяй исходную команду, фактическую `cargo_executed_command`, `cargo_private_target`, фильтры и результат. Режим только для независимых библиотечных тестов без потребителей общего артефакта. После вливания ссылайся на SHA, а не временную ветку.
+
+`rejectBlockedDelivery: true` в политике сессии: явный отказ при пустом списке изменений и дереве Git, совпадающем с базой, возвращает `blocked_no_changes` до сборки. Это отказ, не успешная проверка. Проверяющие без выходных файлов, продолжения и обязательное ревью идут обычным путём.
+
 В рабочем пространстве Codex System ($SUPERVISOR_HOME = каталог _as в его корне) приоритет у superpowers/cluster/CODEX-SYSTEM.md и _as/model-policy.json. Это отдельные процессы Supervisor, не встроенные сабагенты. Ведущий Codex Astra High, обычный работник Astra Medium. Для preflight_worker и create_worker используй одинаковый worker_profile: standard / complex / mechanical / economy. Явные model и reasoning_effort приоритетны; не копируй Sol из старого брифа. Нестандартные провайдеры не переназначай. Только в supervisor-autoreview.mjs: review_profile=critical для сложной проверки. Не передавай поля review_* прямому MCP.
 
 Сначала node $SUPERVISOR_HOME/codex-system.mjs doctor и сверка по ID. Приёмка: фактические команды и exit codes текущего запуска, неверные или пропущенные тесты не засчитывать, дифф тестов и весь дифф, общий сценарий после интеграции. done не равно landed. Публикация отдельно от локального вливания.
