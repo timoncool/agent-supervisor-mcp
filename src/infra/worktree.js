@@ -205,7 +205,7 @@ function attachPatches(files, counts, worktreePath, base, maxChars) {
 
 export function readWorktreeDiff(worktreePath, { baseCommit = null, branch = null } = {}, options = {}) {
   const { maxChars = 60000, paths = [], ignorePaths = [], projectRoot = null } = options;
-  const fromBranch = !worktreePath || !existsSync(worktreePath);
+  const fromBranch = !worktreePath || !existsSync(worktreePath) || !existsSync(worktreePath + "/.git");
   if (fromBranch && (!projectRoot || !branch)) return { error: "no_worktree", files: [] };
   const cwd = fromBranch ? projectRoot : worktreePath;
   const base = resolveWorktreeBase(cwd, { baseCommit, branch });
