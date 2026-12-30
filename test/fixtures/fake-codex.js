@@ -13,6 +13,17 @@ const commandLen = Number(process.env.FAKE_CODEX_COMMAND_LEN ?? "0");
 const commandText = commandLen > 0 ? `cat <<'EOF' > file.txt\n${"c".repeat(commandLen)}\nEOF` : "ls -la";
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// For phase-observation tests, don't race MCP polling on a loaded host.
+async function observePhase(phase) {
+  const prefix = process.env.FAKE_CODEX_OBSERVE_PHASE;
+  if (!prefix) return wait(stepMs);
+  const { existsSync } = await import("node:fs");
+  const deadline = Date.now() + 20000;
+  while (!existsSync(prefix + phase)) {
+    if (Date.now() >= deadline) throw new Error("Client did not observe " + phase);
+    await wait(25);
+  }
+}
 // A codex that does not stop on SIGTERM, for the kill that follows it.
 if (process.env.FAKE_CODEX_IGNORE_SIGTERM) process.on("SIGTERM", () => {});
 // Runs listed here answer with bare prose instead of the report JSON, the way a
@@ -264,14 +275,14 @@ async function main() {
   emit({ type: "turn.started" });
   await wait(stepMs);
   emit({ type: "item.started", item: { id: "item_1", type: "command_execution", command: commandText } });
-  await wait(stepMs);
+  await observePhase("command");
   emit({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: commandText, exit_code: 0 } });
   await wait(stepMs);
   emit({
     type: "item.started",
     item: { id: "item_2", type: "file_change", changes: [{ path: "/tmp/fake/one.ts", kind: "add" }] }
   });
-  await wait(stepMs);
+  await observePhase("editing");
   emit({
     type: "item.completed",
     item: { id: "item_2", type: "file_change", changes: [{ path: "/tmp/fake/one.ts", kind: "add" }, { path: "/tmp/fake/two.ts", kind: "update" }] }

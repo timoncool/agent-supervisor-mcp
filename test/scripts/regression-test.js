@@ -156,7 +156,8 @@ await test("R4-1b oversized prompt plus instant exit does not kill the server", 
 // ------------------------------------------------------------- R1 state machine
 
 await test("R1-1 status stays in the lifecycle set and phase carries progress", async () => {
-  await withServer({ FAKE_CODEX_STEP_MS: "120" }, async (client) => {
+  const observe = join(home, "observed-");
+  await withServer({ FAKE_CODEX_OBSERVE_PHASE: observe }, async (client) => {
     const created = await call(client, "create_worker", describe({ title: "state-machine" }));
     const seenStatuses = new Set();
     const seenPhases = new Set();
@@ -165,6 +166,8 @@ await test("R1-1 status stays in the lifecycle set and phase carries progress", 
     while (Date.now() < deadline && current.status !== "completed" && current.status !== "failed") {
       current = await call(client, "get_worker", { task_id: created.id, include: ["status"] });
       seenStatuses.add(current.status);
+      if (["command", "editing"].includes(current.phase) && !seenPhases.has(current.phase))
+        await writeFile(observe + current.phase, "");
       if (current.phase) seenPhases.add(current.phase);
       await new Promise((resolve) => setTimeout(resolve, 30));
     }
