@@ -126,8 +126,12 @@ test("park, return, limits", () => {
   assert.equal(returning.free, 0);
   assert.equal(returning.coding[0].reason, "returning");
   facts.claims = [{ id: d.id, kind: "starting" }, { id: d.id, kind: "uncertain" }];
-  queue.provider_limits.codex = 12;
+  queue.provider_limits.codex = 8;
   assert.equal(reworkFlow(queue, facts).free, 7);
+  queue.provider_limits.codex = 12;
+  assert.equal(reworkFlow(queue, facts).free, 8);
+  facts.slots.free = 12;
+  assert.equal(reworkFlow(queue, facts).free, 11);
   assert.equal(reworkFlow(queue, facts).decide(d).canProbe, false);
   facts.slots.free = 2;
   assert.equal(reworkFlow(queue, facts).free, 2);
