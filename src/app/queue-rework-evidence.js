@@ -7,7 +7,21 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const revision = value => Number.isSafeInteger(value) && value >= 0;
 const sha = value => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const single = rows => rows.length === 1 ? rows[0] : undefined;
-const unique = rows => rows.filter((row, i) => !rows.slice(0, i).some(other => equal(row, other)));
+// A snapshot is rebuilt at each admission boundary. Compare only possible
+// duplicates, not every pair in the event log. A key is NOT a verdict:
+// conflicting evidence with the same id must survive, in original order.
+function unique(rows) {
+  const buckets = new Map();
+  return rows.filter(row => {
+    const id = row.id ?? row.worker_id ?? row.cwd;
+    const key = typeof id === "string" || typeof id === "number" ? id : null;
+    const bucket = buckets.get(key);
+    if (!bucket) buckets.set(key, [row]);
+    else if (bucket.some(other => equal(row, other))) return false;
+    else bucket.push(row);
+    return true;
+  });
+}
 const live = status => ["queued", "starting", "running"].includes(status);
 const workerId = task => task.worker_id ?? task.result?.workerId;
 const names = values => Array.isArray(values) && values.every(present) && new Set(values).size === values.length;

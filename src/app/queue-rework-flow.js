@@ -4,6 +4,16 @@ import { present, positive, revision, single, unique, live, workerId, names, dir
   conflicts, worker, externalAttempt, classify, signedChild, proven, quiet } from "./queue-rework-evidence.js";
 export { runtimeAttempt, externalAttempt } from "./queue-rework-evidence.js";
 
+// Map each key to its only row, or to undefined when it is ambiguous.
+// Register both worker aliases once per task, even when they agree.
+function singleIndex(rows, keys) {
+  const index = new Map();
+  for (const row of rows) {
+    for (const key of new Set(keys(row))) index.set(key, index.has(key) ? undefined : row);
+  }
+  return index;
+}
+
 function indexTasks(queue, facts) {
   const sessions = unique(facts.sessions);
   const primary = single(sessions.filter(s => s.id === facts.session_id));
@@ -13,6 +23,9 @@ function indexTasks(queue, facts) {
   const linked = present(facts.linked_session_id) && facts.linked_session_id !== facts.session_id
     ? single(sessions.filter(s => s.id === facts.linked_session_id)) : undefined;
   const workers = unique(facts.workers).map(worker);
+  const workerRows = singleIndex(workers, row => [row.id]);
+  const registrations = singleIndex(queue.tasks, task => [task.id]);
+  const assignments = singleIndex(queue.tasks, task => [workerId(task), task.result?.workerId]);
   const events = unique(facts.events);
   const claims = unique(facts.claims);
   const bases = unique(facts.bases);
@@ -23,7 +36,7 @@ function indexTasks(queue, facts) {
   const used = new Set();
   const parked = new Set();
   const seat = (id, worker_id, run) => JSON.stringify(worker_id ? [worker_id, run] : [null, id]);
-  const entries = queue.tasks.map((task, index) => {
+  const entries = queue.tasks.map(task => {
     const { id } = task;
     const linkedTask = sessions.some(s => s.id === facts.linked_session_id &&
       Array.isArray(s.task_ids) && s.task_ids.includes(id));
@@ -31,12 +44,11 @@ function indexTasks(queue, facts) {
     const sessionValid = primaryValid && revision(session?.policy_revision) &&
       (!linkedTask || names(session.task_ids));
     const worker_id = workerId(task);
-    const row = worker_id && single(workers.filter(w => w.id === worker_id));
+    const row = worker_id && workerRows.get(worker_id);
     const run = row?.run_count ?? task.run ?? task.result?.run ?? null;
     const footprint = scope(task);
     const related = claims.filter(c => c.id === id || (worker_id && c.worker_id === worker_id));
-    const duplicate = queue.tasks.some((t, i) => i !== index && (t.id === id ||
-      (worker_id && (workerId(t) === worker_id || t.result?.workerId === worker_id))));
+    const duplicate = registrations.get(id) !== task || (worker_id && assignments.get(worker_id) !== task);
     const excluded = task.manual_check === true || task.excluded === true || facts.excluded.includes(id);
     const fresh = ["deferred", "pending"].includes(task.status) && worker_id == null && !task.result &&
       !task.started_at && task.run == null && !related.length;
@@ -72,10 +84,15 @@ function reserveResources(queue, facts, groups, index) {
   const reservations = [];
   const byWorker = new Map(entries.filter(entry => entry.worker_id && byId.get(entry.id) === entry)
     .map(entry => [entry.worker_id, entry]));
+  const roots = new Map();
+  for (const entry of entries) {
+    if (!roots.has(entry.worker_id)) roots.set(entry.worker_id, new Set());
+    roots.get(entry.worker_id).add(entry.scope.cwd);
+  }
   for (const row of workers) {
     if (live(row.status) || row.claimed || row.owner_pid != null || row.claim_owner_pid != null)
       used.add(seat(null, row.id, row.run_count));
-    if (!entries.some(entry => entry.worker_id === row.id && entry.scope.cwd === directory(row.project_root))) {
+    if (!roots.get(row.id)?.has(directory(row.project_root))) {
       const orphan = { id: null, worker_id: row.id, run: row.run_count, reason: "unmatched_worker" };
       groups.held.push(orphan);
       reservations.push({ ...orphan, ...scope({ ...row, cwd: row.project_root }) });

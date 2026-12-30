@@ -207,6 +207,26 @@ test("seq, replay, holds", () => {
   }
 });
 
+test("indexes retain conflicting evidence and duplicate assignments, not exact replays", () => {
+  const a = done("first"), b = done("second");
+  const { queue, facts } = snapshot(a, b);
+  const review = event(a, 101, "lead.review_ok");
+  facts.events.push(review, Object.fromEntries(Object.entries(review).reverse()));
+  facts.workers.push(structuredClone(facts.workers[0]));
+  assert.equal(reworkFlow(queue, facts).integrating.length, 1);
+  facts.events.push(event(b, 101, "lead.note"));
+  const conflict = reworkFlow(queue, facts);
+  assert.equal(conflict.integrating.length, 0);
+  assert.equal(conflict.held.find(row => row.id === a.id).reason, "invalid_event");
+  facts.events.pop();
+  facts.workers.push({ ...facts.workers[0], run_count: 2 });
+  assert.equal(reworkFlow(queue, facts).integrating.length, 0);
+  facts.workers.pop();
+  b.worker_id = b.result.workerId;
+  b.result.workerId = a.result.workerId;
+  assert.equal(reworkFlow(queue, facts).held.find(row => row.id === a.id).reason, "unverified_registration");
+});
+
 test("revision zero and linked session", () => {
   const a = done("primary"), b = done("service"), other = done("other");
   const { queue, facts } = snapshot(a, b, other);
