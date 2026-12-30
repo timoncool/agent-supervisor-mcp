@@ -13,7 +13,7 @@ import { landWorker } from "./landing.js";
 import { landedReceipt } from "./cleanup-facts.js";
 import { cleanupLandedWorker } from "./land-cleanup.js";
 import { notifyQueueLanding } from "./queue-land-event.js";
-import { existsSync } from "node:fs";
+import { hasCheckout } from "../infra/worktree-paths.js";
 
 export const git = (cwd, args) => runGit(cwd, args, { timeout: 60000 });
 
@@ -118,7 +118,7 @@ async function landSettledTask(taskId, options) {
       return { error: error.code ?? "worktree_restore_failed", task_id: taskId, reason: error.message.split("\n")[0] };
     }
   }
-  if (task.landed_at && (!task.worktree_path || !existsSync(task.worktree_path))) {
+  if (task.landed_at && !hasCheckout(task.worktree_path)) {
     try {
       const targetBranch = git(task.project_root, ["symbolic-ref", "--short", "HEAD"]);
       if (onto && onto !== targetBranch) return { error: "wrong_branch", task_id: taskId, current_branch: targetBranch };

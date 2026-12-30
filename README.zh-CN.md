@@ -114,7 +114,7 @@ npm run web
 | 盯进度 | `poll_workers` | 不带 cursor 给全表；带 cursor 只给上次之后的变化，顺带恢复死掉的第一轮、清掉可清的 worktree |
 | | `wait_workers` | 等到有结果，单次最多 60 秒 |
 | 收活 | `get_worker` | 读一路：摘要、汇报、状态、事件、goal，要哪块取哪块 |
-| | `get_worker_diff` | 实际改动，按文件和 hunk 分页 |
+| | `get_worker_diff` | 实际改动，按文件和 hunk 分页。工作树或 .git 缺失时只能读取已提交的改动，不能据此合入。 |
 | | `ask_worker` | 旁路问它一句，只读，不动它的线程 |
 | 交付 | `land_worker` | 合入已验收的改动，识别精确压缩提交及 CRLF 误报。用 `manual_integration` 核对手动或批量合入，不重放也不修改验收结果。 |
 | | `verify_push` | 证明合入的提交已经在远端。只验证，不替你 push |

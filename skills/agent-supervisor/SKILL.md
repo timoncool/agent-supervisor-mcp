@@ -146,6 +146,7 @@ Windows: при `privateLibTarget: true` сверяй исходную кома�
 | worktree 落后主线 | `resume_worker` 带 `rebase_onto: "HEAD"`。仅需原作者处理自有文本冲突时用完整 SHA、`expected_run`、`return_conflict: true`，保留原验收与 `git diff --check`；草稿须重新验证 |
 | worker 失败 | 先看 `failure`：`source` 是 `auth`（登录或 key，重试没用）、`provider`（上游，`retryable` 为 true 就等一会再 resume）、`runner_config`（配置或模型名）、`workspace_setup`、`model_output`、`acceptance`、`time_limit`、`worker_process`。进程非零退出时 `failure.detail` 是它 stderr 的最后一行 |
 | worktree 被清掉了 | `get_worker_diff` 直接读分支，不重建目录；需要继续工作时用 `resume_worker` 恢复 |
+| 目录还在但 .git 丢失 | 只能查看已提交的改动；保留原文件，先修复工作树。不要从上级仓库提交，也不要把分支 diff 当作完整的合入凭证。 |
 
 审批、认证、权限、quota 和时间限制造成的停顿不会被自动重试。
 

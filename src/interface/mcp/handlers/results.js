@@ -141,7 +141,7 @@ export const getWorkerDiffOp = {
     const full = !file && maxChars !== undefined;
     const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), {
       checkpoint: retiredHead(task),
-      maxChars: full ? maxChars : 10_000_000, paths, ignorePaths: workspaceSetupIgnorePaths(task), projectRoot: task.project_root, branch: worktreeRef(task).branch ?? ("worker/" + task.id), projectRoot: task.project_root
+      maxChars: full ? maxChars : 10_000_000, paths, ignorePaths: workspaceSetupIgnorePaths(task), projectRoot: task.project_root
     });
     if (full) {
       return textResult({

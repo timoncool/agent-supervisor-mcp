@@ -12,6 +12,9 @@
 // base is the commit the worktree was created from.
 import { branchOf } from "../domain/worker-branch.js";
 import { runGit } from "./git.js";
+import { hasCheckout, readWorktreeChanges, readWorktreeChangesAsync, resolveWorktreeBase } from "./worktree-paths.js";
+import { patchReader } from "./worktree-patches.js";
+export { readWorktreeChanges, resolveWorktreeBase };
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { truncateMiddleChars } from "../domain/truncate.js";
@@ -41,45 +44,6 @@ export function parsePorcelainLine(line) {
   if (arrow !== -1) rest = rest.slice(arrow + 4);
   if (rest.startsWith('"') && rest.endsWith('"')) rest = rest.slice(1, -1);
   return rest.trim() || null;
-}
-
-function nonEmptyLines(output) {
-  return output.split("\n").map((line) => line.trim()).filter(Boolean);
-}
-
-// The commit the worker started from. Rows written by this version carry it
-// as base_commit. Older rows do not, but the branch reflog still has it: the
-// oldest reflog entry of the worker's branch is its creation point.
-export function resolveWorktreeBase(worktreePath, { baseCommit = null, branch = null } = {}) {
-  if (baseCommit) return baseCommit;
-  if (!branch) return null;
-  try {
-    const entries = nonEmptyLines(git(worktreePath, ["reflog", "show", "--format=%H", branch]));
-    return entries.at(-1) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function readWorktreeChanges(worktreePath, { baseCommit = null, branch = null } = {}) {
-  if (!worktreePath || !existsSync(worktreePath)) return [];
-  const found = new Set();
-  try {
-    const output = git(worktreePath, ["status", "--porcelain", "--untracked-files=all"]);
-    for (const entry of output.split("\n").map(parsePorcelainLine).filter(Boolean)) found.add(entry);
-  } catch {
-    return [];
-  }
-  const base = resolveWorktreeBase(worktreePath, { baseCommit, branch });
-  if (base) {
-    try {
-      for (const entry of nonEmptyLines(git(worktreePath, ["diff", "--name-only", base, "HEAD"]))) found.add(entry);
-    } catch {
-      // A base that no longer resolves (history rewritten) leaves only the
-      // uncommitted part. Better a partial answer than none.
-    }
-  }
-  return Array.from(found, (entry) => join(worktreePath, entry));
 }
 
 // What the worker changed, as patches: everything between the commit the
@@ -114,57 +78,54 @@ export function filterWorkspaceSetupChanges(task, changes) {
   });
 }
 
-// Tracked changes against the base, or null when git cannot diff at all.
-function trackedChanges(worktreePath, base, scope, isIgnored) {
-  const files = [];
+// Read raw names and counts in one Git walk. In -z mode a rename has two
+// paths, and a numstat rename uses an empty name before the two paths.
+function trackedChanges(cwd, base, scope, isIgnored) {
+  const files = [], counts = new Map();
   try {
-    for (const line of nonEmptyLines(git(worktreePath, ["diff", "--name-status", "-M", base, ...scope]))) {
-      const [code, ...rest] = line.split("\t");
-      const path = rest.at(-1);
-      if (!path || isIgnored(path)) continue;
-      files.push({ path, status: statusWord(code), from: code.startsWith("R") && rest.length > 1 ? rest[0] : null });
+    const parts = git(cwd, ["diff", "--raw", "--numstat", "-z", "-M", base, ...scope]).split("\0");
+    let i = 0;
+    while (parts[i]?.startsWith(":")) {
+      const code = parts[i++].split(" ").at(-1);
+      const from = /^[RC]/.test(code) ? parts[i++] : null;
+      const path = parts[i++];
+      if (!path) return null;
+      if (!isIgnored(path)) files.push({ path, status: statusWord(code), from });
     }
+    while (parts[i]) {
+      const [added, deleted, ...name] = parts[i++].split("\t");
+      let path = name.join("\t");
+      if (!path) {
+        i++; // source
+        path = parts[i++];
+      }
+      counts.set(path, { additions: added === "-" ? null : Number(added), deletions: deleted === "-" ? null : Number(deleted) });
+    }
+    return { files, counts };
   } catch {
     return null;
   }
-  return files;
 }
 
-function diffCounts(worktreePath, base, scope, isIgnored) {
-  const counts = new Map();
+function appendUntracked(files, cwd, scope, isIgnored) {
+  const known = new Set(files.map(file => file.path));
   try {
-    for (const line of nonEmptyLines(git(worktreePath, ["diff", "--numstat", "-M", base, ...scope]))) {
-      const [added, deleted, ...rest] = line.split("\t");
-      const path = rest.at(-1);
-      if (!isIgnored(path)) counts.set(path, { additions: added === "-" ? null : Number(added), deletions: deleted === "-" ? null : Number(deleted) });
-    }
-  } catch {
-    // counts are decoration
-  }
-  return counts;
-}
-
-// Untracked files never show in `git diff`; the worker may have created
-// them with a shell command and not added them.
-function appendUntracked(files, worktreePath, scope, isIgnored) {
-  const known = new Set(files.map((file) => file.path));
-  try {
-    for (const line of git(worktreePath, ["status", "--porcelain", "--untracked-files=all", ...scope]).split("\n")) {
-      if (!line.startsWith("??")) continue;
-      const path = parsePorcelainLine(line);
+    const names = git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", ...scope]);
+    for (const path of names.split("\0")) {
       if (!path || isIgnored(path) || known.has(path)) continue;
       known.add(path);
       files.push({ path, status: "untracked", from: null });
     }
+    return true;
   } catch {
-    // status failing leaves the tracked part
+    return false;
   }
 }
 
 // The patch text of one file; an untracked file is shown as all additions.
 function filePatch(worktreePath, base, file) {
   try {
-    if (file.status !== "untracked") return git(worktreePath, ["diff", "-M", base, "--", file.path]);
+    if (file.status !== "untracked") return git(worktreePath, ["--literal-pathspecs", "diff", "-M", base, "--", file.path]);
     const text = readFileSync(join(worktreePath, file.path), "utf8");
     const patch = text.split("\n").map((l, i, all) => (i === all.length - 1 && l === "" ? null : `+${l}`)).filter((l) => l !== null).join("\n");
     if (file.additions === null) file.additions = patch === "" ? 0 : patch.split("\n").length;
@@ -176,6 +137,7 @@ function filePatch(worktreePath, base, file) {
 
 // Fills each file's counts and patch within one shared character budget.
 function attachPatches(files, counts, worktreePath, base, maxChars) {
+  const read = patchReader(files, worktreePath, base, filePatch);
   let remaining = maxChars;
   let truncatedFiles = 0;
   for (const file of files) {
@@ -189,7 +151,7 @@ function attachPatches(files, counts, worktreePath, base, maxChars) {
       truncatedFiles += 1;
       continue;
     }
-    const patch = filePatch(worktreePath, base, file);
+    const patch = read(file);
     if (patch.length > remaining) {
       file.patch = truncateMiddleChars(patch, remaining);
       file.truncated = true;
@@ -205,7 +167,7 @@ function attachPatches(files, counts, worktreePath, base, maxChars) {
 
 export function readWorktreeDiff(worktreePath, { baseCommit = null, branch = null } = {}, options = {}) {
   const { maxChars = 60000, paths = [], ignorePaths = [], projectRoot = null } = options;
-  const fromBranch = !worktreePath || !existsSync(worktreePath) || !existsSync(worktreePath + "/.git");
+  const fromBranch = !hasCheckout(worktreePath);
   if (fromBranch && (!projectRoot || !branch)) return { error: "no_worktree", files: [] };
   const cwd = fromBranch ? projectRoot : worktreePath;
   const base = resolveWorktreeBase(cwd, { baseCommit, branch });
@@ -218,15 +180,16 @@ export function readWorktreeDiff(worktreePath, { baseCommit = null, branch = nul
     if (fromBranch) return { error: "worktree_unrecoverable", branch, files: [] };
     // a worktree without a resolvable HEAD still has a working tree to diff
   }
-  const scope = Array.isArray(paths) && paths.length > 0 ? ["--", ...paths] : [];
+  const scope = ["--", ...(Array.isArray(paths) ? paths : [])];
   const ignored = ignorePaths.map(normalizedPath);
   const isIgnored = (path) => ignored.some((entry) => underPath(path, entry));
 
   const range = fromBranch ? `${base}..${head}` : base;
-  const files = trackedChanges(cwd, range, scope, isIgnored);
-  if (!files) return { error: "diff_failed", base_commit: base, head, files: [] };
-  const counts = diffCounts(cwd, range, scope, isIgnored);
-  if (!fromBranch) appendUntracked(files, cwd, scope, isIgnored);
+  const tracked = trackedChanges(cwd, range, scope, isIgnored);
+  if (!tracked || (!fromBranch && !appendUntracked(tracked.files, cwd, scope, isIgnored))) {
+    return { error: "diff_failed", base_commit: base, head, files: [] };
+  }
+  const { files, counts } = tracked;
   const truncatedFiles = attachPatches(files, counts, cwd, range, maxChars);
   return { base_commit: base, head, files, total_files: files.length, truncated_files: truncatedFiles };
 }
@@ -304,6 +267,15 @@ export function worktreeRef(task) {
 
 export function readTaskChanges(task) {
   const observed = readWorktreeChanges(task.worktree_path, worktreeRef(task));
+  return taskChanges(task, observed);
+}
+
+export async function readTaskChangesAsync(task) {
+  const observed = await readWorktreeChangesAsync(task.worktree_path, worktreeRef(task));
+  return taskChanges(task, observed);
+}
+
+function taskChanges(task, observed) {
   return filterWorkspaceSetupChanges(task, mergeChangedFiles(task.changed_files, observed, task.worktree_path ?? task.cwd));
 }
 

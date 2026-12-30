@@ -140,6 +140,8 @@ owned_paths 预留和任务入库在同一事务内，跨MCP并发派单/恢复�
 
 清理后 `get_worker_diff` 直接读分支，重复合入只核对凭证，不重建目录。`resume_worker`、`ask_worker` 和合入未完成的工作仍可从分支恢复并重做 `workspace.setup`。
 
+如果目录仍在但丢失了 `.git`，只能从保留的检查点或工作分支查看已提交的改动，不能据此判断工作树干净。恢复、旁路提问和新的合入会拒绝使用该目录，不覆盖现有文件，也不使用上级仓库。请先保留本地改动并修复工作树。
+
 手动入口：`cleanup` 看判定和原因，`cleanup` 立刻清 SAFE 项；命令行是 `agent-supervisor-cleanup --dry-run` 和 `agent-supervisor-cleanup --apply --plan <plan_id> --item <item_id>`。`AGENT_SUPERVISOR_NO_AUTO_CLEANUP=1` 关掉自动清理，只留手动。研究型 worker 的 scratch 目录按同一个保留期清。
 
 ## 看板里有什么
