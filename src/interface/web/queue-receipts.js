@@ -142,9 +142,8 @@ function project(row, task, entry, worker, scope, isolated = false) {
     current.waived = true;
     current.transition_at = decision.transition_at;
   }
-  // Очередь уже перезапустила задачу (deferred/gate-retry после ошибки) — не показывать старую ошибку воркера.
-  if (["deferred", "pending", "issuing"].includes(row.status)) return plan;
   if (["failed", "cancelled", "interrupted"].includes(acceptance)) {
+    if (["deferred", "pending", "issuing"].includes(row.status)) return plan;
     return { ...current, status: "failed", phase: "acceptance " + acceptance };
   }
   if (worker.status === "failed") return { ...current, status: "failed", phase: "failed" };
