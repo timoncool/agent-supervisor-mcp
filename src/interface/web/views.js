@@ -8,7 +8,7 @@ import { restoreEventBodies } from "../../infra/store/event-body.js";
 import { listTaskEventKinds, readAgentMessages, readTaskEvents } from "../../infra/store/events.js";
 import { reconcileDetachedActiveTasks } from "../../infra/store/reconcile.js";
 import { readSessions } from "../../infra/store/sessions.js";
-import { getTask, isPidAlive, readTaskSummaries } from "../../infra/store/tasks.js";
+import { getTask, isPidAlive, readSessionTaskSummaries, readTaskSummaries } from "../../infra/store/tasks.js";
 import { changeCount, observedChanges } from "./worktree-reads.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
 import { projectQueues } from "./queue-receipts.js";
@@ -248,7 +248,9 @@ export async function overview({ limit, offset } = { limit: 20, offset: 0 }) {
 
 export async function session(key, { limit, offset } = { limit: 40, offset: 0 }) {
   await reconcileDetachedActiveTasks();
-  const tasks = (await readTaskSummaries()).filter((task) => sessionKey(task) === key);
+  const tasks = key === NO_SESSION
+    ? (await readTaskSummaries()).filter((task) => sessionKey(task) === key)
+    : await readSessionTaskSummaries(key);
   if (tasks.length === 0) return null;
   const meta = (await readSessions()).find((row) => row.id === key) ?? null;
   const ordered = [...tasks].sort((a, b) => String(a.created_at ?? "").localeCompare(String(b.created_at ?? "")));

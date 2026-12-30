@@ -71,9 +71,7 @@ export async function readTasks() {
   return rows.map(rowToTask);
 }
 
-export async function readTaskSummaries() {
-  await ensureFilesystem();
-  const rows = openDb().prepare(`
+const SUMMARY_SELECT = `
     SELECT id, title, status, phase, session_id, thread_id, goal_objective, goal_status, model,
            sandbox, project_root, cwd, worktree_path, workspace_kind, workspace_metadata, base_commit,
            owned_paths, depends_on, followup_of, resumed_from, run_count, current_action,
@@ -86,9 +84,19 @@ export async function readTaskSummaries() {
              ELSE json_object('status', json_extract(acceptance_results, '$.status'),
                               'run', json_extract(acceptance_results, '$.run'))
            END AS acceptance_results
-    FROM tasks ORDER BY created_at ASC
-  `).all();
-  return rows.map((row) => ({ ...rowToTask(row, { hydrateGoal: false }), check_finished: row.check_finished, summary_snapshot: true }));
+    FROM tasks`;
+const summaryRow = (row) => ({ ...rowToTask(row, { hydrateGoal: false }), check_finished: row.check_finished, summary_snapshot: true });
+
+export async function readTaskSummaries() {
+  await ensureFilesystem();
+  return openDb().prepare(SUMMARY_SELECT + " ORDER BY created_at ASC").all().map(summaryRow);
+}
+
+// One session only: the board asks for a session on every poll, and reading every
+// task row of every session costs seconds once the store has tens of thousands.
+export async function readSessionTaskSummaries(sessionId) {
+  await ensureFilesystem();
+  return openDb().prepare(SUMMARY_SELECT + " WHERE session_id = ? ORDER BY created_at ASC").all(sessionId).map(summaryRow);
 }
 
 export async function readActiveTasks() {
