@@ -3,6 +3,7 @@
 // acceptance and write the final row.
 import { DEFAULT_ACCEPTANCE_TIMEOUT_MS, runAcceptance } from "../app/acceptance.js";
 import { acceptanceTree, commandDigest } from "../app/acceptance-tree.js";
+import { blockedDelivery } from "./empty-delivery.js";
 import { acceptanceRuns, cancelledTasks, processes } from "../app/run-state.js";
 import { TERMINAL_STATUSES } from "../domain/status.js";
 import { parseWorkerReportForRun } from "../domain/worker-report.js";
@@ -251,7 +252,11 @@ export async function settleWithAcceptance(run, next, acceptance, finishedAt) {
   const simpleChecks = Array.isArray(acceptance) && acceptance.every(c => typeof c === "string");
   const cacheAllowed = eligible && !gate && simpleChecks && !!accCacheKey;
   let results;
-  if (cacheAllowed && acceptanceCacheRead(acceptanceCacheLoad(), accCacheKey)) {
+  if (eligible && !gate && blockedDelivery(next, before)) {
+    results = { status: "failed", passed: false, reason: "blocked_no_changes", run: live.run_count,
+      started_at: finishedAt, finished_at: new Date().toISOString(), checks: [],
+      error: "Blocked delivery: no change from base. No acceptance commands ran." };
+  } else if (cacheAllowed && acceptanceCacheRead(acceptanceCacheLoad(), accCacheKey)) {
     results = { status: "passed", passed: true, run: live.run_count, started_at: finishedAt, finished_at: new Date().toISOString(),
       checks: (Array.isArray(acceptance) ? acceptance : []).map(c => ({ command: typeof c === "string" ? c : (c && c.command) || JSON.stringify(c),
         exit_code: 0, passed: true, cached: true, output_tail: "(acceptance cache hit)" })) };

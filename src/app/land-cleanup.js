@@ -33,7 +33,7 @@ async function retained(task, reason) {
 
 // A service sweep can wake between the SQL commit and the land RPC's
 // cleanup. Share the result, not just the database mutex: both callers
-// must observe the same removal (including completion of branch retirement).
+// must observe the same checkout removal. Ref retirement is a separate step.
 const inFlight = new Map();
 export function cleanupLandedWorker(taskId, head) {
   const key = JSON.stringify([taskId, head]);
@@ -56,7 +56,12 @@ async function cleanupOnce(taskId, head) {
     try {
       await lstat(task.worktree_path);
     } catch (error) {
-      if (error.code === "ENOENT") return { status: "absent", branch: await retireLandedBranch(task) };
+      if (error.code === "ENOENT") {
+        // A second MCP or immediate retry must not race the caller reading
+        // the newly landed ref. Leave the durable event for the next sweep.
+        if (Date.now() - Date.parse(task.landed_at) < sweepMs) return { status: "absent", branch: "pending" };
+        return { status: "absent", branch: await retireLandedBranch(task) };
+      }
       throw error;
     }
     const result = await assessWorktree(task, await readActiveTasks(), Date.now(), landOnly);
@@ -78,6 +83,7 @@ async function cleanupOnce(taskId, head) {
 // The landing event is the durable queue. Page by rowid so a permanently
 // busy checkout cannot starve newer ones. Do not undo an explicit restore.
 const batchSize = 20;
+const sweepMs = 30000;
 let cursor = 0;
 let running = false;
 let timer;
@@ -110,7 +116,7 @@ async function retryBatch() {
     warn(error);
   } finally {
     running = false;
-    timer = setTimeout(retryBatch, cursor ? 100 : 30000).unref();
+    timer = setTimeout(retryBatch, cursor ? 100 : sweepMs).unref();
   }
 }
 

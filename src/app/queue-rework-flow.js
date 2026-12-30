@@ -270,7 +270,7 @@ export function reworkFlow(queue, facts) {
     Number.isSafeInteger(slots?.free) && slots.free >= 0 &&
     Number.isSafeInteger(slots.parkedLimit) && slots.parkedLimit >= 0;
   const free = !capacityKnown || parked.size > slots.parkedLimit ? 0 :
-    Math.max(0, Math.min(slots.free, Math.min(8, limit) - used.size));
+    Math.max(0, Math.min(slots.free, limit - used.size));
   const pressure = { count: groups.awaiting.length, limit: queue.maxAwaitingLead,
     reached: groups.awaiting.length >= queue.maxAwaitingLead };
 

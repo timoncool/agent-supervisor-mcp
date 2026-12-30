@@ -227,6 +227,12 @@ GUI 客户端（Claude Desktop、Cursor、Windsurf）不在本安装器的自动
 
 ## Windows
 
+在 `queues/<session>.json.cargo-cache` 中设置 `privateLibTarget: true`，通过已验证且有足够空间的独占 `buildLanes` 目录直接执行受支持的离线锁定 Cargo 或 nextest 库测试。后续步骤依赖共享产物时请勿开启。原命令保留在 `command`；`cargo_executed_command`、`cargo_private_target`、`cargo_lane` 记录实际执行。筛选条件和退出码不变。其他命令仍使用原目录。
+
+同一会话策略中的 `rejectBlockedDelivery: true` 仅在执行者明确报告受阻、变更列表为空且 Git 树与基线相同时提前拒绝构建。`blocked_no_changes` 是失败，不算测试通过。后续任务、无输出路径的验证及必需的评审仍走原流程。
+
+Git Bash 会保留无参数 `cmd /c` 调用中的 Windows 绝对批处理路径。自动合入返回前释放工作树，清理服务可在合入 30 秒后回收已验证分支，请保留提交记录。
+
 - npm 装的 CLI 是 `codex.cmd`，Node 拒绝直接 spawn 它。这里绕到 `node_modules/@openai/codex/bin/codex.js` 用 `node` 起，不用 `shell: true`，那样取消时只杀得掉 shell。
 - 跨进程取消用 `taskkill /PID <pid> /T /F` 杀整棵树，先确认那个 pid 跑的是 codex。
 - 除 `PATH` 外还探 `%APPDATA%\npm`、`%LOCALAPPDATA%\pnpm`、`%LOCALAPPDATA%\Volta\bin`、`%ProgramFiles%\nodejs`。

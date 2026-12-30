@@ -23,7 +23,7 @@ import { uiGroups, runUiGroups } from "./ui-checks.js";
 import { sharedCargoTarget } from "../domain/prompt.js";
 import { takeCargoTurn } from "../infra/cargo-turn.js";
 import { withCargoSeat } from "../infra/cargo-seat.js";
-import { buildLanes, runPrepared } from "../infra/cargo-lanes.js";
+import { buildLanes, privateLibTarget, runPrepared } from "../infra/cargo-lanes.js";
 import { npmReplicaNeeded, withReplica } from "../infra/npm-replica.js";
 import { incrementalHostTest, refreshSharedCargo } from "../infra/cargo-freshness.js";
 
@@ -94,7 +94,7 @@ async function executeCheck({ command, target, cwd, options, control, checkEnv, 
     refreshed, (line, vars) => runOne(line, {
       cwd: dir, env: vars, timeoutMs,
       onSpawn: kill => { control.kill = kill; }
-    }), () => control.isCancelled?.());
+    }), () => control.isCancelled?.(), privateLibTarget(context.sessionId, target, activeLane));
   let result;
   try {
     result = incremental
@@ -126,6 +126,11 @@ async function executeCheck({ command, target, cwd, options, control, checkEnv, 
 const SHORT_FRONTEND_SUITE = /^npm(?:\.cmd)? --prefix frontend test -- --pool=threads(?: tests\/(?:[\w-]+\/)*[\w.-]+\.test\.[jt]sx?)+$/;
 const BRIDGE_MS = 5000;
 export function* hostChecks(checks, worker, control, platform = process.platform, acquire = takeCargoTurn, context) {
+  // Host-only scheduling for older briefs. Never add permissions to the worker.
+  const hostTarget = context?.hostCargoTarget;
+  const lookup = check => sharedCargoTarget(check, worker) || (hostTarget
+    ? sharedCargoTarget(check, { ...worker, guard_policy: { writableRoots: [hostTarget] } })
+    : undefined);
   let current, release;
   try {
     const drop = () => {
@@ -135,10 +140,10 @@ export function* hostChecks(checks, worker, control, platform = process.platform
       end?.();
     };
     for (const [i, check] of checks.entries()) {
-      const target = platform === "win32" && worker ? sharedCargoTarget(check, worker) : undefined;
+      const target = platform === "win32" && worker ? lookup(check) : undefined;
       if (!target && current && release && i + 1 < checks.length &&
           SHORT_FRONTEND_SUITE.test(typeof check === "string" ? check : check.command) &&
-          sharedCargoTarget(checks[i + 1], worker) === current) {
+          lookup(checks[i + 1]) === current) {
         const timer = setTimeout(drop, BRIDGE_MS);
         timer.unref();
         try { yield { check }; } finally { clearTimeout(timer); }
@@ -205,6 +210,7 @@ async function runCommands(commands, options, lease) {
   };
   // Preserve synchronous installation of control.kill on the normal path.
   const context = { taskId, run, integration: options.integration === true, sessionId: options.sharedWorker?.session_id };
+  if (process.env.SUPERVISOR_HOST_CARGO_TARGET) context.hostCargoTarget = process.env.SUPERVISOR_HOST_CARGO_TARGET;
   const refreshed = lease?.refreshed ?? new Map();
   let granted = false, lane, admission;
   const list = normalizeAcceptance(commands) ?? [];

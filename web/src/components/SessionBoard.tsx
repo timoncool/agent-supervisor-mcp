@@ -7,6 +7,7 @@ import { clock, plain, relative, sessionLabel } from "../lib/format";
 import { currentLang, tr } from "../lib/i18n";
 import { StatusBar } from "./StatusMark";
 import { WorkerLedger } from "./WorkerLedger";
+import { Throughput } from "./Throughput";
 import { CardRow, HoverCard } from "./HoverCard";
 
 interface Props {
@@ -399,6 +400,9 @@ export function SessionBoard({ pages, hasMore, loadingMore, loadMore, selectedWo
             ))}
           </div>
         )}
+        {flow && flow.relevant.length > 0 && <Throughput key={session.id} session={session.id}
+          queues={flow.relevant} ready={flow.backlog?.ready ?? (flow.activity === undefined ? flow.plan.ready : null)}
+          coding={header?.coding ?? null} stale={queues.isStale} />}
         <details key={session.id + String(shared)} open={!shared} className={shared ? "text-label-2" : ""}>
           <summary className={shared ? "t-footnote tabular cursor-pointer [overflow-wrap:anywhere] focus-visible:outline-blue" : "hidden"}>
             {header && <>{tr(board, "session.local")}: {header.running} · {tr(board, "session.cards")}: {header.cards} · </>}
