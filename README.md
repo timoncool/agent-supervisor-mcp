@@ -142,7 +142,7 @@ Fifteen by default; `facts`, `review` and `get_artifact` are added with `AGENT_S
 | `poll_workers` | Compact table of every worker, then only what changed since the last cursor |
 | `wait_workers` | Waits until the given workers finish, 60 s by default |
 | `get_worker` | One worker: status, report, real commands with exit codes, acceptance |
-| `get_worker_diff` | What the worker changed: file index, then patches page by page |
+| `get_worker_diff` | File index, then patches page by page. With a missing checkout or .git, only committed changes can be recovered; this does not authorize landing. |
 | `ask_worker` | A side question to a read-only fork of the worker's thread |
 | `land_worker` | Lands accepted work and recognizes exact squashes and unchanged CRLF checkouts. Use `manual_integration` to record an exact manual or grouped integration without replaying it or changing test results. |
 | `verify_push` | Proves the landed commit is on the remote branch |

@@ -7,9 +7,10 @@ import { detectSquash } from "./landing-squash.js";
 import { integratedEolReceipt } from "./landing-eol.js";
 import { findOutsideOwnedChanges } from "../domain/owned-changes.js";
 import { runGit } from "../infra/git.js";
-import { filterWorkspaceSetupChanges, parsePorcelainLine, readWorktreeChanges, readWorktreeDiff, resolveWorktreeBase, workspaceSetupIgnorePaths, worktreeRef } from "../infra/worktree.js";
+import { filterWorkspaceSetupChanges, parsePorcelainLine, resolveWorktreeBase, worktreeRef } from "../infra/worktree.js";
+import { hasCheckout, ownershipPaths } from "../infra/worktree-paths.js";
 import { existsSync } from "node:fs";
-import { join, relative } from "node:path";
+import { relative } from "node:path";
 
 const PATCH_ID_MAX_BUFFER = 256 * 1024 * 1024;
 
@@ -176,8 +177,8 @@ function acceptanceRefusal(task) {
 // The integration checkout must exist, be on the expected branch and be clean.
 export function targetState(task, onto) {
   const target = task.project_root;
-  if (!task.worktree_path || !existsSync(task.worktree_path)) {
-    return { error: "no_worktree", reason: "this worker has no worktree (it ran in place), so there is no worker branch to land" };
+  if (!hasCheckout(task.worktree_path)) {
+    return { error: "no_worktree", reason: "landing requires a worker checkout with its own .git; a branch diff alone is insufficient" };
   }
   if (!target || !existsSync(target)) {
     return { error: "no_target", reason: `the directory the worker was dispatched from (${target}) no longer exists` };
@@ -200,11 +201,9 @@ export function targetState(task, onto) {
 }
 
 export function ownershipRefusal(task) {
-  const diff = readWorktreeDiff(task.worktree_path, worktreeRef(task), { maxChars: 0, ignorePaths: workspaceSetupIgnorePaths(task), projectRoot: task.project_root, branch: worktreeRef(task).branch ?? ("worker/" + task.id) });
-  if (diff.error) return { error: "ownership_unverified", reason: "cannot prove the complete diff before landing", diff_error: diff.error };
-  const paths = [...filterWorkspaceSetupChanges(task, readWorktreeChanges(task.worktree_path, worktreeRef(task))),
-    ...diff.files.flatMap((file) => [file.path, file.from].filter(Boolean).map((path) => join(task.worktree_path, path)))];
-  const { outside } = findOutsideOwnedChanges(task, [...new Set(paths)]);
+  const proof = ownershipPaths(task.worktree_path, worktreeRef(task));
+  if (proof.error) return { error: "ownership_unverified", reason: "cannot prove the complete diff before landing", diff_error: proof.error };
+  const { outside } = findOutsideOwnedChanges(task, filterWorkspaceSetupChanges(task, proof.paths));
   if (outside.length) return { error: "outside_owned_paths", reason: "worker changes exceed declared owned_paths; review them and obtain explicit authorization before allowing an exception", outside_paths: outside.map((entry) => relative(task.worktree_path, entry)) };
   return null;
 }

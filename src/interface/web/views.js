@@ -9,7 +9,7 @@ import { listTaskEventKinds, readAgentMessages, readTaskEvents } from "../../inf
 import { reconcileDetachedActiveTasks } from "../../infra/store/reconcile.js";
 import { readSessions } from "../../infra/store/sessions.js";
 import { getTask, isPidAlive, readTaskSummaries } from "../../infra/store/tasks.js";
-import { readTaskChanges } from "../../infra/worktree.js";
+import { changeCount, observedChanges } from "./worktree-reads.js";
 import { readNativeGoal } from "../../infra/store/runner-readers.js";
 import { projectQueues } from "./queue-receipts.js";
 
@@ -31,7 +31,7 @@ function durationMs(task) {
 
 // The row every list shows. No prompt, no raw events: those are per-worker
 // reads, so a session with forty threads stays one cheap request.
-function workerRow(task) {
+function workerRow(task, changedFileCount) {
   const nativeGoal = task.summary_snapshot ? readNativeGoal(task.thread_id, task.worker) : null;
   return {
     id: task.id,
@@ -56,7 +56,7 @@ function workerRow(task) {
     run_count: task.run_count ?? 0,
     current_action: clip(task.current_action, 300),
     last_message: clip(task.last_message, 400),
-    changed_file_count: liveChangeCount(task),
+    changed_file_count: changedFileCount,
     acceptance: task.acceptance_results?.status ?? null,
     landed_at: task.landed_at ?? null,
     command_count: task.command_count ?? (task.commands ?? []).length,
@@ -69,21 +69,6 @@ function workerRow(task) {
     completed_at: task.completed_at || null,
     duration_ms: durationMs(task)
   };
-}
-
-// Changed-file counts for the list. The stored changed_files on a row only
-// knows about file_change events; the truth is the worktree diff, which costs
-// two git calls per worker. Terminal rows never change again, so their count
-// is memoised on (id, updated_at); running rows are re-read every time.
-const changeCountCache = new Map();
-function liveChangeCount(task) {
-  const key = `${task.id}:${task.updated_at}:${task.status}`;
-  const cached = changeCountCache.get(key);
-  if (cached !== undefined && !ACTIVE_STATUSES.has(task.status)) return cached;
-  const count = readTaskChanges(task).length;
-  changeCountCache.set(key, count);
-  if (changeCountCache.size > 2000) changeCountCache.delete(changeCountCache.keys().next().value);
-  return count;
 }
 
 function sessionKey(task) {
@@ -281,14 +266,14 @@ export async function session(key, { limit, offset } = { limit: 40, offset: 0 })
     offset: page.offset,
     limit: page.limit,
     has_more: page.has_more,
-    workers: page.items.map(workerRow)
+    workers: await Promise.all(page.items.map(async task => workerRow(task, await changeCount(task))))
   };
 }
 
 export async function worker(taskId) {
   const task = await getTask(taskId);
   if (!task) return null;
-  const reports = await readAgentMessages(taskId, 10);
+  const [reports, changes] = await Promise.all([readAgentMessages(taskId, 10), observedChanges(task)]);
   // Token spend comes from Codex's own turn.completed usage blocks; one per
   // run, so a resumed worker sums its runs.
   const usage = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, turns: 0 };
@@ -304,9 +289,9 @@ export async function worker(taskId) {
     command: clip(entry.command, 600)
   }));
   return {
-    ...workerRow(task),
+    ...workerRow(task, changes.length),
     prompt: task.prompt ?? null,
-    changed_files: readTaskChanges(task),
+    changed_files: changes,
     commands,
     reports: reports.length > 0 ? reports : task.last_message ? [task.last_message] : [],
     native_goal: readNativeGoal(task.thread_id, task.worker),

@@ -136,6 +136,8 @@ The hold period is 7 days from the moment the worker finished; `AGENT_SUPERVISOR
 
 After removal, `get_worker_diff` reads the retained branch without a checkout. Repeating a land verifies the receipt without restoring the tree. `resume_worker`, `ask_worker` and landing unfinished work can restore the checkout and redo `workspace.setup`.
 
+If the directory still exists but its `.git` is missing, the diff is committed changes only (retained checkpoint or worker branch). This is not evidence of a clean tree. Resume, side chat and a new land refuse the orphan rather than overwrite files or use a parent repository. Preserve local edits and repair the checkout first.
+
 By hand: `cleanup` shows the verdicts and reasons, `cleanup` removes SAFE items at once; from a shell, `agent-supervisor-cleanup --dry-run` and `agent-supervisor-cleanup --apply --plan <plan_id> --item <item_id>`. `AGENT_SUPERVISOR_NO_AUTO_CLEANUP=1` turns the automatic sweep off. A research worker's scratch directory goes after the same hold period.
 
 ## What the board shows

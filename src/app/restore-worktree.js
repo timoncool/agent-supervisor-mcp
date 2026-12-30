@@ -10,6 +10,7 @@ import { appendTaskEvent } from "../infra/store/events.js";
 import { updateWorkItemDelivery } from "../infra/store/records.js";
 import { prepareWorktreeWorkspace, withWorktreeCreationLock } from "./worktree-setup.js";
 import { existsSync } from "node:fs";
+import { hasCheckout } from "../infra/worktree-paths.js";
 
 function deliveryStepOf(task) {
   if (task.push_verified_at) return "push_verified";
@@ -20,7 +21,15 @@ function deliveryStepOf(task) {
 // (already present, or the task never had one). Throws when the worktree is
 // gone and cannot be brought back, so no caller carries on somewhere else.
 export async function ensureTaskWorktree(task) {
-  if (!task.worktree_path || !task.project_root || existsSync(task.worktree_path)) return false;
+  if (!task.worktree_path || !task.project_root) return false;
+  function presentCheckout() {
+    if (!existsSync(task.worktree_path)) return false;
+    if (hasCheckout(task.worktree_path)) return true;
+    const error = new Error("worker directory lost its .git; preserve its files and repair the checkout before continuing");
+    error.code = "worktree_unrecoverable";
+    throw error;
+  }
+  if (presentCheckout()) return false;
   const branch = branchOf(task);
   const tip = retiredHead(task);
   if (!tip && !gitSucceeds(task.project_root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
@@ -29,7 +38,7 @@ export async function ensureTaskWorktree(task) {
     throw error;
   }
   const restored = await withWorktreeCreationLock(task.project_root, async () => {
-    if (existsSync(task.worktree_path)) return false;
+    if (presentCheckout()) return false;
     await runToExit(gitBin(), ["-C", task.project_root, "worktree", "prune"]).catch(() => {});
     const present = tip && gitSucceeds(task.project_root, ["show-ref", "--verify", "--quiet", "refs/heads/" + branch]);
     if (present && runGit(task.project_root, ["rev-parse", "--verify", "refs/heads/" + branch]) !== tip)
