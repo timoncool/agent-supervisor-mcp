@@ -140,7 +140,7 @@ test("638 строк", () => {
   assert.equal(section.rows.length, 638);
   assert.deepEqual(flow.plan, {
     total: 620, excluded: 18, undispatched: 548, ready: 1, deferred: 547,
-    reasons: { dependencies: 547, probe: 0, brief: 0, other: 0 },
+    reasons: { dependencies: 547, probe: 0, brief: 0, other: 0, onHold: 0, verification: 0, retryWait: 0 },
     running: 2, coding: 1, testing: 1, reviewing: 0, awaiting: 2, landed: 67,
     failed: 1, manual: 0, unassigned: 0, unknown: 0
   });
@@ -152,6 +152,18 @@ test("638 строк", () => {
   assert.equal(queueFlow(raised.relevant[0]).atLimit, false);
   assert.deepEqual(raised.plan, flow.plan);
   assert.deepEqual(queue, original);
+});
+
+test("real predecessors override stale retry phases without hiding holds or unknown waits", () => {
+  const tasks = [brief("A", "landed"), brief("B", "running"),
+    {...brief("C","deferred","gate-retry"),depends_on:["A","B"]},
+    {...brief("D","deferred","triage-llm"),depends_on:["A"]},
+    {...brief("E","deferred","HOLD: no artifact"),depends_on:["B"]},
+    {...brief("F","deferred"),non_coding:true}, brief("G","deferred")];
+  const flow = queueFlow(snapshot("main", tasks));
+  assert.deepEqual(flow.rows.find(t=>t.id==="C").waiting_on,["B"]);
+  assert.deepEqual(flow.plan.reasons, { dependencies:1, onHold:1, verification:1, retryWait:1, other:1, probe:0, brief:0 });
+  assert.equal(tasks[2].waiting_on, undefined);
 });
 
 test("причины", () => {
@@ -174,7 +186,7 @@ test("причины", () => {
   });
   tasks.push({ id: "unspecified", status: "deferred" });
   const { plan } = sessionFlow([session], [snapshot("waiting", tasks)]);
-  assert.deepEqual(plan.reasons, { dependencies: 2, probe: 3, brief: 3, other: 3 });
+  assert.deepEqual(plan.reasons, { dependencies: 2, probe: 3, brief: 3, other: 3, onHold: 0, verification: 0, retryWait: 0 });
   assert.equal(plan.deferred, tasks.length);
   assert.equal(plan.ready, 0);
 });

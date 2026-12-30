@@ -44,7 +44,8 @@ function PlanSummary({ plan, stages, results, activity }: { plan: Plan; stages: 
         <span>{tr(board, "queues.dependencies")}: {plan.reasons.dependencies}</span>
         <span>{tr(board, "queues.probe")}: {plan.reasons.probe}</span>
         <span>{tr(board, "queues.brief")}: {plan.reasons.brief}</span>
-        <span>{tr(board, "queues.other")}: {plan.reasons.other}</span>
+        {(["retryWait", "onHold", "verification", "other"] as const).map(key => plan.reasons[key] > 0 &&
+          <span key={key}>{tr(board, `queues.${key}`)}: {plan.reasons[key]}</span>)}
       </span>
       <span className="flex flex-wrap gap-x-3">
         <span className={plan.running ? "text-orange" : ""}>{tr(board, "queues.inProgress", { n: plan.running })}</span>
@@ -199,7 +200,9 @@ function QueueTaskRow({ task, onSelect }: { task: QueueTask; onSelect: SelectWor
               : cycle ? (cycle.stage === "paused" || cycle.stage === "retry" ? tr(board, `resume.${cycle.next}`)
               : cycle.stage === "checkpoint" ? tr(board, "next.checkpoint")
               : cycle.stage === "repair" ? tr(board, "next.returning") : tr(board, `next.${cycle.next}`)) :
-              waiting ? tr(board, "queues.age", { time: relative(task.finished_at) }) : task.phase === "lead.rework" ? null : phase || note || (task.status === "deferred" && task.depends_on?.join(", "))}
+              waiting ? tr(board, "queues.age", { time: relative(task.finished_at) }) : task.phase === "lead.rework" ? null :
+              task.waiting_on?.length && waitingReason(task) === "dependencies" ? task.waiting_on.join(", ") :
+              phase || note || (task.status === "deferred" && (task.waiting_on ?? task.depends_on)?.join(", "))}
           </span>
         </summary>
         <div className="pb-2 pl-3 text-label-2">
