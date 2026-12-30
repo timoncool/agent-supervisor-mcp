@@ -148,6 +148,9 @@ export async function recordRemoval(task, { actor, planId = null, itemId = null,
   if (current.landed_at && !checkpoint) {
     const meta = { actor: "land_cleanup", runId: runIdFor(task.id, task.run_count) };
     await appendTaskEvent(task.id, { type: "supervisor.branch_pending", branch: branchOf(task) }, meta);
+    // The automatic hot path only releases the checkout. The existing
+    // durable sweeper retires the branch after immediate landing readers.
+    if (actor === "land_cleanup") return removedAt;
     await retireLandedBranch(task).catch(error => {
       process.stderr.write("[agent-supervisor] branch cleanup deferred: " + error.message.split("\n")[0] + "\n");
     });
