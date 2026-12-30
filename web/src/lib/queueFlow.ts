@@ -3,13 +3,27 @@ import type { QueueActivity, QueueOverview, QueueRun, QueueTask, SessionDetail }
 export function waitingReason(task: QueueTask) {
   const phase = task.phase?.trim();
   const text = phase && phase !== "deferred" ? phase : task.error?.trim();
-  if (!text) return task.depends_on?.length ? "dependencies" : "other";
+  if (/^(?:HOLD\b|НЕ ВЫДАВАТЬ)/i.test(text ?? "")) return "onHold";
+  if (task.waiting_on?.length || phase === "awaiting_amendment") return "dependencies";
+  if (task.non_coding) return "verification";
+  if (/^(?:gate-retry|triage-llm|requeued-gap|Ошибка приёмки|acceptance failed)/i.test(text ?? "")) return "retryWait";
+  if (!text) return (task.waiting_on ?? task.depends_on)?.length ? "dependencies" : "other";
   const primary = text.split(/[;；]/, 1)[0];
   if (/тз|технич\S* задан|\b(?:brief|spec(?:ification)?s?|requirements?)\b|任务书|需求/i.test(primary)) return "brief";
   if (/проб[ауыое]|баз[ауыое]|\b(?:probe|baseline|base|sample)\b|探测|基线|试跑/i.test(primary)) return "probe";
   if (/общие файлы|пересеч|overlap|shared files|文件冲突/i.test(primary)) return "other";
   if (/жд[её]т|ожидание|зависим|\b(?:wait(?:ing)? for|depends? on|dependenc\w*)\b|依赖/i.test(primary)) return "dependencies";
   return "other";
+}
+
+// Resolve only in this queue, never against a similarly named task in another session.
+// Keep the original phase as evidence, not as proof a predecessor is still pending.
+function resolveWaits(tasks: QueueTask[]) {
+  const byId = new Map(tasks.map(t => [t.id, t.status]));
+  return tasks.map(t => {
+    if (t.status !== "deferred" || !t.depends_on?.length || t.depends_on.some(id => !byId.has(id))) return t;
+    return { ...t, waiting_on: t.depends_on.filter(id => byId.get(id) !== "landed") };
+  });
 }
 
 // Count delivered plan rows, not attempts, model calls or completed tests.
@@ -50,7 +64,7 @@ function summarize(tasks: QueueTask[]) {
   let issuing = 0;
   const plan = {
     total: 0, excluded: 0, undispatched: 0, ready: 0, deferred: 0,
-    reasons: { dependencies: 0, probe: 0, brief: 0, other: 0 },
+    reasons: { dependencies: 0, probe: 0, brief: 0, other: 0, onHold: 0, verification: 0, retryWait: 0 },
     running: 0, coding: 0, testing: 0, reviewing: 0, awaiting: 0, landed: 0,
     failed: 0, manual: 0, unassigned: 0, unknown: 0
   };
@@ -273,7 +287,8 @@ export function sessionFlow(pages: SessionDetail[], queues: QueueOverview[], sta
     return task;
   }
 
-  const relevant = uniqueRows([...snapshots.values()].map(q => q.activity ? q : { ...q, tasks: q.tasks.map(reconcile) }));
+  const relevant = uniqueRows([...snapshots.values()].map(q => q.activity ? q : { ...q, tasks: q.tasks.map(reconcile) }))
+    .map(q => ({ ...q, tasks: resolveWaits(q.tasks) }));
   const linked = relevant.filter(q => q.activity);
   const shared = linked[0]?.activity;
   const activity = (stale && shared) || linked.length > 1 ? null : summarizeActivity(shared);
@@ -363,7 +378,7 @@ export function splitWork(work: WorkRow[]) {
 }
 
 export function queueFlow(queue: QueueOverview, pages: SessionDetail[] = []) {
-  const rows = [...queue.tasks].sort((a, b) => order(a) - order(b) ||
+  const rows = resolveWaits(queue.tasks).sort((a, b) => order(a) - order(b) ||
     (order(a) === 0 ? timestamp(a.finished_at ?? a.updated_at) - timestamp(b.finished_at ?? b.updated_at) : 0));
   const awaiting = rows.filter(task => order(task) === 0);
   const plan = summarize(rows);

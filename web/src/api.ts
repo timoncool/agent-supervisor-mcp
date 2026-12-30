@@ -145,6 +145,7 @@ export type CycleAction = "review" | "repair" | "prepare" | "publish" | "diagnos
 export type CycleStage = CycleAction | `${CycleAction}Queued` | "checkpoint" | "pickup" | "observing" | "held" | "escalated" | "retry" | "paused";
 
 export interface QueueTask {
+  waiting_on?: string[];
   non_coding?: boolean;
   build?: { stage: "waiting" | "active" | "group"; size?: number; kind: "acceptance" | "integration"; since: string };
   cycle?: {
